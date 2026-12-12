@@ -1,0 +1,31 @@
+name: Tieba iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      simulator:
+        type: boolean
+        description: Run iPhone smoke tests
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  device:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify iOS SDK 27+
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          test "${sdk%%.*}" -ge 27
+      - name: Swift protocol regression
+        run: bash Tools/test.sh

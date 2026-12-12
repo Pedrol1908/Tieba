@@ -1,0 +1,8 @@
+iOS/** text=auto eol=lf
+*.swift text eol=lf
+*.sh text eol=lf
+*.png binary
+*.yml text eol=lf
+*.pbxproj text eol=lf
+*.xcconfig text eol=lf
+*.plist text eol=lf
