@@ -8,7 +8,8 @@ struct CommentView: View {
     var open:()->Void = {}
     var refresh:()->Void = {}
     @EnvironmentObject var store:Store
-    @State private var deleting = false, busy = false
+    @State private var deleting = false
+    @State private var busy = false
     @State private var liked:Bool?
     @State private var errorText = ""
     private var isLiked:Bool { liked ?? post.liked }
@@ -40,8 +41,7 @@ struct CommentView: View {
                 VStack(alignment:.leading,spacing:8) {
                     ForEach(children.prefix(3)) { child in
                         Button(action:open) {
-                            Text(child.author.display + "  ").foregroundStyle(Color.accentColor).fontWeight(.medium)
-                                + Text(child.text).foregroundStyle(Color.primary)
+                            Text("\(child.author.display)  \(child.text)")
                         }.buttonStyle(.plain).font(.subheadline).multilineTextAlignment(.leading).lineLimit(3)
                         let images = child.body.map(\.image).filter { !$0.isEmpty }
                         if !images.isEmpty && store.prefs.showPictures { PhotoGrid(links:images).frame(maxWidth:240) }
@@ -191,7 +191,8 @@ struct SubPostsView:View {
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var children = [Comment]()
-    @State private var page = 0, total = 1
+    @State private var page = 0
+    @State private var total = 1
     @State private var loading = false
     @State private var problem = ""
     var body:some View {

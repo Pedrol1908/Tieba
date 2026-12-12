@@ -4,7 +4,9 @@ struct SignView:View {
     @EnvironmentObject var store:Store
     @State private var bars = [Bar]()
     @State private var report = [String:String]()
-    @State private var fetching = false, running = false, confirm = false
+    @State private var fetching = false
+    @State private var running = false
+    @State private var confirm = false
     @State private var issue = ""
     @State private var task:Task<Void,Never>?
     var candidates:[Bar] {
@@ -150,7 +152,8 @@ struct DetailsView:View {
 struct ToolboxView:View {
     @EnvironmentObject var store:Store
     @State private var forums:[Bar] = []
-    @State private var name = "", problem = ""
+    @State private var name = ""
+    @State private var problem = ""
     @State private var loading = false
     var body:some View {
         List {

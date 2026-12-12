@@ -7,8 +7,10 @@ struct AnalysisView:View {
     @State private var pages = 5
     @State private var records:[Story] = []
     @State private var stats = Statistics()
-    @State private var progress = false, loaded = false
-    @State private var term = "", note = ""
+    @State private var progress = false
+    @State private var loaded = false
+    @State private var term = ""
+    @State private var note = ""
     @State private var scope = 0
     var results:[Story] {
         records.filter { s in

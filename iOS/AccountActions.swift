@@ -118,8 +118,12 @@ struct Composer:View {
     @State private var draft:Draft
     @State private var picks:[PhotosPickerItem] = []
     @State private var attachments:[Attachment] = []
-    @State private var working = false, decoding = false, confirm = false, sent = false
-    @State private var problem = "", progress = ""
+    @State private var working = false
+    @State private var decoding = false
+    @State private var confirm = false
+    @State private var sent = false
+    @State private var problem = ""
+    @State private var progress = ""
     @State private var emojis = false
     init(initial:Draft) { _draft = State(initialValue:initial) }
     var body:some View {
@@ -157,7 +161,7 @@ struct Composer:View {
                                         .clipped().clipShape(.rect(cornerRadius:10))
                                         .overlay(alignment:.topTrailing) {
                                             Button { attachments.removeAll { $0.id == photo.id } } label:{ Image(systemName:"xmark.circle.fill") }
-                                                .buttonStyle(.borderless).foregroundStyle(.white,.black)
+                                                .buttonStyle(.borderless).foregroundStyle(Color.white, Color.black)
                                         }
                                 }
                             }
@@ -244,10 +248,13 @@ struct DraftsView:View {
 
 struct EditView:View {
     @EnvironmentObject var store:Store
-    @State private var nick = "", intro = "", message = ""
+    @State private var nick = ""
+    @State private var intro = ""
+    @State private var message = ""
     @State private var image:PhotosPickerItem?
     @State private var avatar:Attachment?
-    @State private var working = false, ready = false
+    @State private var working = false
+    @State private var ready = false
     var body:some View {
         Form {
             TextField("昵称",text:$nick)

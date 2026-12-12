@@ -46,7 +46,8 @@ struct ProfileView:View {
     @EnvironmentObject var store:Store
     @State private var person:Member?
     @State private var problem = ""
-    @State private var busy = false, confirmBlock = false
+    @State private var busy = false
+    @State private var confirmBlock = false
     var body:some View {
         List {
             if let member = person {

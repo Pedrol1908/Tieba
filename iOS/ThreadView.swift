@@ -7,10 +7,23 @@ struct ThreadView:View {
     @Environment(\.dismiss) var dismiss
     @State private var story:Story?
     @State private var posts:[Comment] = []
-    @State private var page = 1, firstPage = 1, total = 1, order = 0
-    @State private var more = false, authorOnly = false, loading = false, started = false
-    @State private var issue = "", notice = "", target = "", active = "", jumpText = ""
-    @State private var jump = false, jumpPage = false, mutatingStory = false, delete = false
+    @State private var page = 1
+    @State private var firstPage = 1
+    @State private var total = 1
+    @State private var order = 0
+    @State private var more = false
+    @State private var authorOnly = false
+    @State private var loading = false
+    @State private var started = false
+    @State private var issue = ""
+    @State private var notice = ""
+    @State private var target = ""
+    @State private var active = ""
+    @State private var jumpText = ""
+    @State private var jump = false
+    @State private var jumpPage = false
+    @State private var mutatingStory = false
+    @State private var delete = false
     @State private var selection:Comment?
     @State private var subAnchor = ""
     @State private var requestID = UUID()

@@ -4,10 +4,14 @@ struct SearchView:View {
     let forum:String
     let initial:String
     @EnvironmentObject var store:Store
-    @State private var term = "", submitted = ""
-    @State private var kind = 0, order = 2
+    @State private var term = ""
+    @State private var submitted = ""
+    @State private var kind = 0
+    @State private var order = 2
     @State private var only = true
-    @State private var bars = [Bar](), people = [Member](), topics = [HotTopic]()
+    @State private var bars = [Bar]()
+    @State private var people = [Member]()
+    @State private var topics = [HotTopic]()
     @State private var issue = ""
     @State private var loading = false
     @FocusState private var focus:Bool
@@ -131,7 +135,8 @@ struct SearchView:View {
 
 struct LookupView:View {
     @EnvironmentObject var store:Store
-    @State private var input = "", failure = ""
+    @State private var input = ""
+    @State private var failure = ""
     @FocusState private var editing:Bool
     var body:some View {
         ScrollView {
@@ -225,9 +230,11 @@ struct BarList:View {
     let uid:String
     @EnvironmentObject var store:Store
     @State private var bars = [Bar]()
-    @State private var loading = false, more = true
+    @State private var loading = false
+    @State private var more = true
     @State private var page = 0
-    @State private var filter = "", errorText = ""
+    @State private var filter = ""
+    @State private var errorText = ""
     var body:some View {
         List {
             ForEach(bars.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }) { bar in
@@ -258,9 +265,12 @@ struct ContactsView:View {
     let uid:String, fans:Bool
     @EnvironmentObject var store:Store
     @State private var people = [Member]()
-    @State private var loading = false, more = true
+    @State private var loading = false
+    @State private var more = true
     @State private var page = 0
-    @State private var filter = "", errorText = "", info = ""
+    @State private var filter = ""
+    @State private var errorText = ""
+    @State private var info = ""
     var body:some View {
         List {
             if !info.isEmpty { Text(info).font(.caption).foregroundStyle(.secondary) }

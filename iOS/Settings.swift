@@ -109,7 +109,8 @@ struct NavigationSettings:View {
 struct HistoryView:View {
     @EnvironmentObject var store:Store
     @State private var text = ""
-    @State private var index = 0, clear = false
+    @State private var index = 0
+    @State private var clear = false
     var body:some View {
         List {
             Picker("历史类型",selection:$index) { Text("帖子").tag(0); Text("贴吧").tag(1); Text("搜索").tag(2) }.pickerStyle(.segmented)
@@ -147,7 +148,9 @@ struct HistoryView:View {
 }
 struct FiltersView:View {
     @EnvironmentObject var store:Store
-    @State private var word = "", forum = "", uid = ""
+    @State private var word = ""
+    @State private var forum = ""
+    @State private var uid = ""
     var body:some View {
         Form {
             Toggle("启用屏蔽",isOn:$store.prefs.blacklist.enabled)
@@ -207,6 +210,7 @@ struct AboutView:View {
             Section("致谢") {
                 Link("Aur5411 · TiebaApp 1.8.9",destination:URL(string:"https://github.com/Aur5411/TiebaApp")!)
                 Link("HuanCheng65 · TiebaLite",destination:URL(string:"https://github.com/HuanCheng65/TiebaLite")!)
+                Link("makise2060 · FluxTie",destination:URL(string:"https://github.com/makise2060/FluxTie")!)
                 Text("感谢上游贡献者、公开协议维护者、eztb 和参与反馈的用户。").font(.subheadline)
             }
         }.navigationTitle("关于").task {
