@@ -1,0 +1,238 @@
+import Foundation
+
+extension String {
+    var plain: String {
+        replacingOccurrences(of:"<br\\s*/?>", with:"\n",options:[.regularExpression,.caseInsensitive])
+            .replacingOccurrences(of:"</?(?:em|span|font|b|strong|mark)(?:\\s+[^>]*)?>",with:"",options:[.regularExpression,.caseInsensitive])
+            .replacingOccurrences(of:"&quot;",with:"\"").replacingOccurrences(of:"&lt;",with:"<")
+            .replacingOccurrences(of:"&gt;",with:">").replacingOccurrences(of:"&nbsp;",with:" ")
+            .replacingOccurrences(of:"&amp;",with:"&")
+    }
+    var tiebaID: String? {
+        for pattern in [#"#([0-9]{5,12})#"#, #"(?<![0-9])([0-9]{5,12})(?![0-9])"#] {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let hit = regex.firstMatch(in:self,range:NSRange(startIndex...,in:self)),
+                  let r = Range(hit.range(at:1),in:self) else { continue }
+            let result = String(self[r])
+            if result.number > 0 { return result }
+        }
+        return nil
+    }
+    var portraitURL: URL? {
+        if isEmpty { return nil }
+        return secureURL ?? ("https://tb.himg.baidu.com/sys/portrait/item/" + self).secureURL
+    }
+    var withoutBar: String { hasSuffix("吧") && count > 1 ? String(dropLast()) : self }
+    var barLabel: String { isEmpty || hasSuffix("吧") ? self : self + "吧" }
+}
+
+extension Int {
+    var brief: String {
+        if self >= 100_000_000 { return String(format:"%.1f 亿",Double(self)/100_000_000) }
+        if self >= 10_000 { return String(format:"%.1f 万",Double(self)/10_000) }
+        return String(self)
+    }
+    var date: Date { Date(timeIntervalSince1970:Double(self > 10_000_000_000 ? self / 1000 : self)) }
+    var relative: String {
+        guard self > 0 else { return "" }
+        let delta = -date.timeIntervalSinceNow
+        if delta < 60 { return "刚刚" }
+        if delta < 3600 { return "\(Int(delta/60)) 分钟前" }
+        if delta < 86400 { return "\(Int(delta/3600)) 小时前" }
+        return date.formatted(.dateTime.year().month().day().locale(Locale(identifier:"zh_CN")))
+    }
+}
+
+struct Member: Identifiable, Hashable {
+    var id = "", name = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
+    var level = 0, fans = 0, follows = 0, posts = 0, topics = 0, likes = 0, bars = 0
+    var followed = false
+    init(_ n: Node = Node()) {
+        id = n.text("id","user_id","uid","lz_uid")
+        name = n.text("nameShow","name_show","show_nickname","showNickname","user_nickname","name","user_name","nickname").plain
+        portrait = n.text("portrait","user_portrait","portraith")
+        intro = n.text("intro","display_intro","sign")
+        age = n.text("tb_age")
+        uid = n.text("tieba_uid").or(id)
+        ip = n.text("ip_address","ip")
+        badge = n.text("bawu_type","role_name","level_name")
+        level = n.text("level_id","user_level").number
+        fans = n["fans_num"].int
+        follows = n.text("concern_num","follow_num").number
+        posts = n["post_num"].int
+        topics = n["thread_num"].int
+        likes = n.text("total_agree_num","agree_num").number
+        bars = n["my_like_num"].int
+        followed = n["has_concerned"].yes || n["is_follow"].yes
+    }
+    var display: String { name.or(id.isEmpty ? "贴吧用户" : "用户 \(id)") }
+    static func index(_ n: Node) -> [String:Member] {
+        var result: [String:Member] = [:]
+        for u in n["user_list"].list { let user = Member(u); result[user.id] = user }
+        return result
+    }
+}
+
+struct Bar: Identifiable, Hashable {
+    var id: String, name: String, avatar: String, summary: String
+    var members: Int, posts: Int, level: Int
+    var liked: Bool, signed: Bool
+    init(_ n: Node = Node(), name fallback: String = "") {
+        id = n.text("id","forum_id","fid")
+        name = n.text("name","forum_name","forumName","kw").or(fallback)
+        avatar = n.text("avatar","avatar_origin","image")
+        summary = n.text("slogan","content","intro")
+        members = n.text("member_num","memberNum","member_count","concern_num").number
+        posts = n.text("post_num","postNum","thread_num","thread_count").number
+        level = n.text("level_id","user_level").number
+        liked = n["is_like"].yes || n["has_concerned"].yes
+        signed = n["is_sign"].yes || n["sign_in_info"]["is_sign_in"].yes
+    }
+}
+
+struct HotTopic: Hashable, Identifiable {
+    let id, name, summary, cover: String
+    let count: Int
+    init(_ n: Node) {
+        id = n.text("topic_id","topicId","id")
+        name = n.text("topic_name","topicName","name")
+        summary = n.text("topic_desc","topicDesc")
+        cover = n.text("topic_image","topicImage")
+        count = n.text("discuss_num","discussNum","hot_num").number
+    }
+}
+
+struct Ballot {
+    struct Option: Identifiable { let id, text, picture: String; let votes: Int }
+    let title: String, options: [Option], multi: Bool, voted: Bool, total: Int, deadline: Int, limit: Int
+    init?(_ n: Node) {
+        guard !n["options"].list.isEmpty else { return nil }
+        title = n.text("title").or("投票")
+        options = n["options"].list.enumerated().map { i, a in
+            Option(id:a["id"].value.or(String(i)), text:a["text"].value, picture:a["image"].value, votes:a["num"].int)
+        }
+        multi = n["is_multi"].yes
+        voted = n["is_polled"].yes
+        total = n.text("total_poll","total_num").number
+        deadline = n["end_time"].int
+        limit = n["options_count"].int
+    }
+}
+
+struct Segment: Hashable {
+    var text = "", image = "", link = "", voice = "", uid = ""
+    init(_ n: Node) {
+        let kind = n["type"].int
+        text = n.text("text","content").or(n.value)
+        if kind == 3 || kind == 20 || !n["originSrc"].value.isEmpty {
+            image = n.text("originSrc","bigCdnSrc","bigSrc","cdnSrc","src","originPic","bigPic").or(n["memeInfo"].text("pic_url","url"))
+            if !image.isEmpty { text = "" }
+        } else if kind == 2 {
+            text = n.text("c").or(text)
+        } else if kind == 10 || n["voiceMD5"].present {
+            let md5 = n.text("voiceMD5","voice_md5")
+            if !md5.isEmpty { voice = "https://c.tieba.baidu.com/c/p/voice?voice_md5=\(md5.encoded)&play_from=pb_voice_play" }
+        } else if kind == 4 { uid = n.text("uid") }
+        if n["link"].value.secureURL != nil { link = n["link"].value }
+    }
+}
+
+struct Story: Identifiable {
+    var tid = "", pid = "", fid = "", bar = "", title = "", detail = "", video = "", cover = ""
+    var author = Member(), pictures: [String] = []
+    var replies = 0, likes = 0, views = 0, time = 0
+    var pinned = false, good = false, liked = false, collected = false, isReply = false
+    var ballot: Ballot?
+    var id: String { tid + (isReply ? ":\(pid)" : "") }
+    var link: String { "https://tieba.baidu.com/p/\(tid)" + (isReply && !pid.isEmpty ? "?pid=\(pid)#\(pid)" : "") }
+
+    init(_ item: Node = Node(), users: [String:Member] = [:], forum: String = "", reply: Bool = false) {
+        let n = item["thread_info"].present ? item["thread_info"] : item
+        let main = n["main_post"]
+        tid = n.text("thread_id","threadId","tid","id").or(main["tid"].value)
+        pid = n.text("cid","post_id","pid","postId","mark_pid","firstPostId","min_pid")
+        if pid == "0" { pid = n.text("post_id","pid","postId","firstPostId") }
+        fid = n.text("forumId","forum_id").or(n["forumInfo"]["id"].value)
+        bar = n.text("forumName","forum_name","fname").or(n["forumInfo"].text("name","forum_name")).or(n["forum_info"].text("forum_name","name")).or(forum)
+        title = n.text("title").or(main["title"].value).plain.clean
+        let content = n["content"].list.flatMap { $0["post_content"].list.isEmpty ? [$0] : $0["post_content"].list }
+        let parts = n.rows("richAbstract","rich_abstract","_abstract","abstract","firstPostContent","first_post_content")
+        let segments = (content.isEmpty ? parts : content).map(Segment.init)
+        detail = n.text("content","abstract","content_thread").or(segments.map(\.text).joined()).or(main["content"].value).plain.clean
+        if title == detail { detail = "" }
+        if title.isEmpty { title = String(detail.prefix(80)); detail = String(detail.dropFirst(80)) }
+        if title.isEmpty { title = "查看帖子" }
+        let who = n["author"].present ? n["author"] : (n["user"].present ? n["user"] : n["replyer"])
+        let key = n.text("authorId","author_id","user_id").or(who["id"].value)
+        author = users[key] ?? Member(who.present ? who : n)
+        if author.id.isEmpty { author.id = key }
+        if !who.present && key.isEmpty { author.id = "" }
+        pictures = n["media"].list.compactMap { $0.text("originPic","bigPic","big_pic","srcPic","src","small_pic","small_Pic").secureURL?.absoluteString }
+        if pictures.isEmpty { pictures = segments.compactMap { $0.image.secureURL?.absoluteString } }
+        let movie = n["videoInfo"].present ? n["videoInfo"] : n["video_info"]
+        video = movie.text("videoUrl","video_url")
+        cover = movie.text("thumbnailUrl","thumbnail_url").or(n.text("tShareImg"))
+        replies = n.text("replyNum","reply_num","post_num","count").number
+        likes = n.text("agreeNum","agree_num","like_num").number
+        views = n.text("viewNum","view_num").number
+        time = n.text("createTime","create_time","time","last_time","modified_time","lastTimeInt").number
+        pinned = n["isTop"].yes || n["is_top"].yes
+        good = n["isGood"].yes || n["is_good"].yes
+        liked = n["agree"]["hasAgree"].yes && n["agree"]["agreeType"].int != 1
+        collected = n["collectStatus"].yes
+        isReply = reply
+        ballot = Ballot(n["poll_info"])
+    }
+    static func from(_ data: Node, forum: String = "") -> [Story] {
+        let users = Member.index(data)
+        return data.rows("thread_list","threadInfo","post_list","general_list").compactMap { n in
+            let row = n["thread"].present ? n["thread"] : n
+            guard !row["ala_info"].present, !row["ad_info"].present, !row["is_ad"].yes else { return nil }
+            let s = Story(row, users:users, forum:forum)
+            return s.tid.number > 0 ? s : nil
+        }
+    }
+}
+
+struct Comment: Identifiable {
+    let id: String, floor, time, count, likes: Int
+    let author: Member, body: [Segment], children: [Comment], video: String
+    let liked: Bool
+    var text: String { body.map(\.text).joined() }
+    init(_ n: Node, _ users: [String:Member] = [:]) {
+        id = n.text("id","post_id","pid")
+        floor = n["floor"].int
+        time = n["time"].int
+        count = n["sub_post_number"].int
+        author = users[n["author_id"].value] ?? Member(n["author"])
+        body = n["content"].list.map(Segment.init)
+        likes = n["agree"]["agreeNum"].int
+        liked = n["agree"]["hasAgree"].yes
+        children = n["sub_post_list"]["sub_post_list"].list.map { Comment($0, users) }
+        video = n["video_info"].text("videoUrl","video_url")
+    }
+}
+
+extension Array where Element: Identifiable {
+    func unique() -> [Element] {
+        var seen = Set<Element.ID>()
+        return filter { seen.insert($0.id).inserted }
+    }
+}
+
+struct FilterRules: Codable, Equatable {
+    var keywords = [String]()
+    var members = [String:String]()
+    var bars = [String]()
+    var hidePinned = false
+    var hideRead = false
+    var enabled = true
+    func blocks(_ text: String, _ author: Member, forum: String = "") -> Bool {
+        guard enabled else { return false }
+        return members[author.id] != nil || bars.contains(forum) ||
+            keywords.contains { !$0.clean.isEmpty && text.localizedCaseInsensitiveContains($0.clean) }
+    }
+    func hides(_ s: Story) -> Bool {
+        (enabled && hidePinned && s.pinned) || blocks(s.title + "\n" + s.detail, s.author, forum:s.bar)
+    }
+}

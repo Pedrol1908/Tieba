@@ -24,3 +24,4 @@ for broken: [UInt8] in [[], [0], [0x80], [10,3,1], [8,0xff], [8]+Array(repeating
 precondition("http://example.com/p".secureURL?.scheme == "https")
 precondition("javascript:alert(1)".secureURL == nil)
 print("PASS: 24 RPCs, 355 messages, Unicode, unknown fields, packed numbers, 64-bit IDs and malformed data")
+try testModels(wire)

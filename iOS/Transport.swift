@@ -1,0 +1,250 @@
+import Foundation
+import CryptoKit
+
+struct Account: Codable, Identifiable, Equatable {
+    var id = "", name = "", portrait = "", bduss = "", stoken = "", tbs = ""
+    var cookie: String { "BDUSS=\(bduss); STOKEN=\(stoken)" }
+}
+
+enum Access {
+    static let reads: Set<String> = [
+        "/c/s/login", "/c/s/initNickname", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
+        "/c/u/feed/atme", "/c/u/feed/agreeme", "/c/f/post/threadstore", "/c/u/follow/followList",
+        "/c/u/fans/page", "/c/f/forum/getforumlist", "/c/f/forum/like", "/c/f/forum/forumGuide",
+        "/c/u/user/getUserBlackInfo", "/c/u/user/profile", "/mo/q/search/user", "/mo/q/search/forum",
+        "/mo/q/search/thread", "/mo/q/newtopic/topicDetail", "/mo/q/newmoindex", "/dc/common/tbs"
+    ]
+    static let readRPCs: Set<String> = [
+        "Personalized", "UserLike", "HotThreadList", "TopicList", "ForumRecommend", "ForumGuide",
+        "FrsPage", "ThreadList", "Profile", "PbPage", "PbFloor", "SearchSug", "GetForumDetail",
+        "GetBawuInfo", "GetLevelInfo", "GetMemberInfo", "ForumRuleDetail", "UserPost", "GetUserInfo",
+        "GetUserByTiebaUid", "GetHistoryForum", "GeneralTabList"
+    ]
+    static func check(_ read: Bool, safe: Bool, account: Account?) throws {
+        if read { return }
+        guard !safe else { throw Failure("安全模式已拦截写入，请在设置中关闭后再试。") }
+        guard let a = account, !a.bduss.isEmpty, !a.id.isEmpty else { throw Failure("请先登录百度账号") }
+    }
+}
+
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct Client {
+    let account: Account?
+    let safe: Bool
+    let useMirror: Bool
+    let cuid: String
+    static let hosts = ["c.tieba.baidu.com", "tiebac.baidu.com"]
+    static let boundary = "--------7da3d81520810*"
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+    var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
+    var clientID: String { "wappc_" + String(cuid.prefix(16)) }
+    func agent(_ version: String) -> String { "TiebaLite/1.8.9 (iPhone; iOS 27.0) tieba/" + version }
+
+    static func query(_ params: [String:String]) -> String {
+        params.keys.sorted().map { $0.encoded + "=" + (params[$0] ?? "").encoded }.joined(separator: "&")
+    }
+    static func signature(_ params: [String:String]) -> String {
+        let text = params.keys.sorted().map { $0 + "=" + (params[$0] ?? "") }.joined() + "tiebaclient!!!"
+        return Insecure.MD5.hash(data: Data(text.utf8)).map { String(format:"%02x",$0) }.joined()
+    }
+    static func multipart(_ payload: Data, token: String?, key: String = "data", filename: String = "file",
+                          fields: [String:String] = [:]) -> Data {
+        var data = Data()
+        func line(_ s: String) { data.append(contentsOf: (s + "\r\n").utf8) }
+        var values = fields
+        if let token, !token.isEmpty { values["stoken"] = token }
+        for key in values.keys.sorted() {
+            line("--\(boundary)")
+            line("Content-Disposition: form-data; name=\"\(key)\"")
+            line("")
+            line(values[key] ?? "")
+        }
+        line("--\(boundary)")
+        line("Content-Disposition: form-data; name=\"\(key)\"; filename=\"\(filename)\"")
+        if filename.hasSuffix(".jpg") { line("Content-Type: image/jpeg") }
+        line("")
+        data.append(payload)
+        line("")
+        line("--\(boundary)--")
+        return data
+    }
+
+    private static func fetch(_ request: URLRequest) async throws -> Data {
+        try Task.checkCancellation()
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw Failure("网络响应无效") }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 302 || http.statusCode == 403 { throw Failure("百度要求验证访问权限，请在官方页面完成验证。") }
+            throw Failure("服务暂时不可用（HTTP \(http.statusCode)）")
+        }
+        guard !data.isEmpty, data.count <= 24 * 1024 * 1024 else { throw Failure("数据为空或过大") }
+        return data
+    }
+
+    static func checkedJSON(_ data: Data) throws -> Node {
+        guard let root = try? Node(json:data), !root.dict.isEmpty else { throw Failure("服务未返回有效数据，可能需要登录或验证。") }
+        let code = root.text("error_code","no","errno","err_code").or(root["error"].text("errno"))
+        if !code.isEmpty && code != "0" {
+            let reason = root.text("user_msg","error_msg","error","errmsg","msg").or(root["error"].text("errmsg"))
+            throw Failure(reason.or("请求失败") + " (\(code))")
+        }
+        return root
+    }
+
+    private func basic(_ host: String, _ path: String, version: String, timeout: Double = 14) throws -> URLRequest {
+        guard (Self.hosts + ["tieba.baidu.com"]).contains(host), path.hasPrefix("/"),
+              let url = URL(string:"https://\(host)\(path)"), url.host == host else { throw Failure("无效接口") }
+        var req = URLRequest(url:url, timeoutInterval:timeout)
+        req.httpMethod = "POST"
+        var headers = ["User-Agent":agent(version), "Charset":"UTF-8", "client_type":"2", "cuid":cuid,
+                       "cuid_galaxy2":cuid, "client_logid":String(now), "Cookie":"ka=open; CUID=\(cuid)"]
+        if let a = account { headers["client_user_token"] = a.id }
+        req.allHTTPHeaderFields = headers
+        return req
+    }
+
+    func protoBody(_ wire: Wire, _ name: String, _ fields: Object) throws -> (Schema.RPC, Data, String) {
+        let read = Access.readRPCs.contains(name)
+        try Access.check(read, safe:safe, account:account)
+        guard let rpc = wire.schema.routes[name] else { throw Failure("未知接口") }
+        let version = ["GetUserByTiebaUid","PbFloor"].contains(name) ? "22.10.1.0" : (read ? "12.52.1.0" : "12.35.1.0")
+        var common: Object = [
+            "_client_type":2, "_client_version":version, "_client_id":clientID, "_timestamp":now,
+            "from":"1020031h", "cuid":cuid, "cuid_galaxy2":cuid, "net_type":1, "pversion":"1.0.3",
+            "brand":"Apple", "model":"iPhone", "scr_dip":3, "scr_w":1179, "scr_h":2556,
+            "personalized_rec_switch":1, "user_agent":agent(version)
+        ]
+        if let a = account {
+            common["BDUSS"] = a.bduss
+            if !a.stoken.isEmpty { common["stoken"] = a.stoken }
+            if !a.tbs.isEmpty { common["tbs"] = a.tbs }
+        }
+        var body = fields
+        if let kind = wire.schema.messages[rpc.request]?.first(where: { $0.name == "data" })?.kind,
+           wire.schema.messages[kind]?.contains(where: { $0.name == "common" && $0.kind == "tieba.CommonRequest" }) == true {
+            body["common"] = common
+        }
+        let message = try wire.encode(rpc.request, ["data":body])
+        return (rpc, Self.multipart(message, token:name == "PbFloor" ? nil : account?.stoken), version)
+    }
+
+    func rpc(_ name: String, _ fields: Object = [:]) async throws -> Node {
+        let wire = try Wire.bundled.get()
+        let (route,body,version) = try protoBody(wire,name,fields)
+        let read = Access.readRPCs.contains(name)
+        // Do not replay a write on timeout. Its outcome might already be committed.
+        for (index,host) in Self.hosts.enumerated() {
+            var req = try basic(host,route.path,version:version,timeout:read ? 9 : 25)
+            req.setValue("protobuf", forHTTPHeaderField:"x_bd_data_type")
+            req.setValue("multipart/form-data; boundary=\(Self.boundary)", forHTTPHeaderField:"Content-Type")
+            if name == "FrsPage" { req.setValue(fields["kw"] as? String, forHTTPHeaderField:"forum_name") }
+            req.httpBody = body
+            let bytes: Data
+            do { bytes = try await Self.fetch(req) }
+            catch {
+                try Task.checkCancellation()
+                if read && index == 0 { continue }
+                throw error
+            }
+            if bytes.first == 123 {
+                _ = try Self.checkedJSON(bytes)
+                throw Failure("贴吧返回了未预期的 JSON")
+            }
+            let result = try wire.decode(route.response, bytes)
+            let err = result["error"]
+            if err["error_code"].int != 0 {
+                throw Failure(err.text("user_msg","error_msg").or("贴吧服务错误") + " (\(err["error_code"].value))")
+            }
+            guard result["data"].present || (!read && err.present) else { throw Failure("没有可显示的数据") }
+            return result["data"]
+        }
+        throw Failure("无法访问贴吧")
+    }
+
+    func form(_ path: String, _ params: [String:String] = [:]) async throws -> Node {
+        let read = Access.reads.contains(path)
+        try Access.check(read, safe:safe, account:account)
+        let version = params["_client_version"] ?? "12.52.1.0"
+        var fields = ["_client_type":"2", "_client_version":version, "_client_id":clientID, "_timestamp":String(now),
+                      "cuid":cuid, "cuid_galaxy2":cuid, "from":"1020031h", "net_type":"1", "model":"iPhone"]
+        if let a = account {
+            fields["BDUSS"] = a.bduss
+            if !a.stoken.isEmpty { fields["stoken"] = a.stoken }
+            if !read && !a.tbs.isEmpty { fields["tbs"] = a.tbs }
+        }
+        fields.merge(params) { _, new in new }
+        fields["sign"] = Self.signature(fields)
+        var req = try basic("c.tieba.baidu.com",path,version:version,timeout:read ? 12 : 25)
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField:"Content-Type")
+        req.httpBody = Data(Self.query(fields).utf8)
+        let reply = try Self.checkedJSON(await Self.fetch(req))
+        if !read && reply.text("error_code","no","errno").isEmpty && !reply["error"]["errno"].present {
+            throw Failure("没有收到成功确认，请刷新后核对结果。")
+        }
+        if reply["anti"]["need_vcode"].yes || reply["need_vcode"].yes { throw Failure("需要在官方页面完成验证。") }
+        return reply
+    }
+
+    func web(_ path: String, _ params: [String:String] = [:]) async throws -> Node {
+        guard Access.reads.contains(path) else { throw Failure("未允许的网页接口") }
+        var req = try basic("tieba.baidu.com",path + "?" + Self.query(params),version:"12.35.1.0",timeout:10)
+        req.httpMethod = "GET"
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 tieba/12.35.1.0",forHTTPHeaderField:"User-Agent")
+        req.setValue("https://tieba.baidu.com/",forHTTPHeaderField:"Referer")
+        req.setValue("application/json, text/plain, */*",forHTTPHeaderField:"Accept")
+        req.setValue(account?.cookie,forHTTPHeaderField:"Cookie")
+        return try Self.checkedJSON(await Self.fetch(req))
+    }
+
+    func mirror(_ uid: String, page: Int) async throws -> [Node] {
+        guard useMirror, uid.number > 0, page > 0 else { return [] }
+        for host in ["zwrcjbwbskoa.sealosbja.site","cf.eztb.org"] {
+            // No account, session cookies, device identifier or referrer from the original request.
+            guard let url = URL(string:"https://\(host)/user/posts?method=id&id=\(uid.number)&page=\(page)") else { continue }
+            var req = URLRequest(url:url, timeoutInterval:10)
+            req.setValue("https://www.eztb.org/",forHTTPHeaderField:"Referer")
+            req.setValue("https://www.eztb.org",forHTTPHeaderField:"Origin")
+            req.setValue("application/json",forHTTPHeaderField:"Accept")
+            do {
+                let rows = try Node(json: await Self.fetch(req))
+                if rows.raw is [Any] { return rows.list }
+            } catch { try Task.checkCancellation() }
+        }
+        throw Failure("官方回帖为空，备用回帖源暂不可用。")
+    }
+
+    func validated() async throws -> Account {
+        guard var a = account, !a.bduss.isEmpty else { throw Failure("登录尚未完成") }
+        do {
+            let info = try await form("/c/s/login", ["bdusstoken":a.bduss+"|null","channel_id":"","channel_uid":"","authsid":"null"])
+            a.id = info["user"]["id"].value
+            a.name = info["user"].text("name_show","name")
+            a.portrait = info["user"]["portrait"].value
+            a.tbs = info["anti"]["tbs"].value
+            if a.id.number > 0 && !a.tbs.isEmpty { return a }
+        } catch { try Task.checkCancellation() }
+        let info = try await web("/mo/q/newmoindex",["need_user":"1"])
+        let user = info["data"]["user"].present ? info["data"]["user"] : info["user"]
+        a.id = user.text("id","user_id")
+        a.name = user.text("name_show","name","user_name")
+        a.portrait = user["portrait"].value
+        let check = try await web("/dc/common/tbs")
+        guard check["is_login"].yes, a.id.number > 0, !check["tbs"].value.isEmpty else { throw Failure("登录状态已失效，请重新登录。") }
+        a.tbs = check["tbs"].value
+        return a
+    }
+}
