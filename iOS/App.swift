@@ -3,7 +3,7 @@ import Combine
 import Security
 
 enum Route: Hashable {
-    case bar(String), thread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
+    case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
     case forumDetails(Bar), edit, drafts, about
 }
@@ -29,7 +29,11 @@ struct Preferences: Codable {
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
     var blacklist = FilterRules()
     var tail = "", useTail = false, rememberDrafts = true
-    var privateHistory = false
+    var privateHistory = false, useMSign = false, failStop = true
+    var signMinute = 480, autoOwner = "", lastAutoDay = "", autoReport = "", notifyOwner = ""
+    var darkenImages = true, showUsername = false, showRecent = true, blockVideos = false
+    var onlyFollowing = false, refreshButton = false, stickySort = 0, barSort = 0
+    var bookmarkLZ = false, bookmarkDescending = false, browser = 0, showRecommended = true
     var accent: Color { [.blue,.teal,.indigo,.orange,.pink,.green,.purple][min(max(tint,0),6)] }
 }
 enum Keychain {
@@ -85,7 +89,9 @@ enum Local {
     @Published var alert = ""
     @Published var revision = 0
     @Published var unread = 0
-    @Published var pasteID = ""
+    @Published var lastBackgroundError = ""
+    @Published var backgroundBusy = false
+    @Published var manualSigning = false
     let cuid: String
     var account: Account? { accounts.first { $0.id == selected } }
     var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid) }
@@ -103,12 +109,16 @@ enum Local {
         tab = tabs.contains(prefs.homepage) ? prefs.homepage : .home
     }
     func switchTo(_ id:String) {
+        if selected != id {
+            prefs.autoOwner = ""; prefs.notifyOwner = ""; prefs.autoReport = ""
+        }
         selected = id
         UserDefaults.standard.set(id,forKey:"selectedID")
         unread = 0
         path = []
         tab = .me
         revision += 1
+        scheduleRefresh()
     }
     func store(_ a:Account, activate:Bool = true) throws {
         let all = [a] + accounts.filter { $0.id != a.id }
@@ -187,7 +197,7 @@ enum Local {
                 .tint(store.prefs.accent)
                 .preferredColorScheme(store.prefs.dark == 0 ? nil : (store.prefs.dark == 1 ? .light : .dark))
                 .onOpenURL { _ = store.followURL($0) }
-        }
+        }.backgroundTask(.appRefresh(RefreshPolicy.identifier)) { await store.runScheduled() }
     }
 }
 
@@ -227,7 +237,13 @@ struct RootView: View {
             Button("好",role:.cancel) {}
         } message: { Text(store.alert) }
         .task(id:store.selected) { await store.updateInbox() }
-        .onChange(of:phase) { _,phase in if phase == .active { Task { await store.updateInbox() } } }
+        .onChange(of:phase,initial:true) { _,phase in
+            if phase == .active { Task { await store.runScheduled(); await store.updateInbox() } }
+            if phase == .background { store.scheduleRefresh() }
+        }
+        .onChange(of:store.prefs.safe) { _,safe in
+            if safe { store.prefs.autoOwner = ""; store.scheduleRefresh() }
+        }
         .onChange(of:store.tabs) { _,tabs in if !tabs.contains(store.tab) { store.tab = .home } }
     }
     @ViewBuilder func root(_ tab: SectionTab) -> some View {
@@ -243,6 +259,7 @@ struct RootView: View {
         switch route {
         case .bar(let name): ForumView(name:name)
         case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid)
+        case .savedThread(let tid,let pid): ThreadView(tid:tid,initialPID:pid,bookmark:true)
         case .profile(let uid): ProfileView(uid:uid)
         case .analysis(let uid): AnalysisView(uid:uid)
         case .contacts(let uid,let fans): ContactsView(uid:uid,fans:fans)

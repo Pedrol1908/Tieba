@@ -4,9 +4,9 @@ struct HomeView: View {
     @EnvironmentObject var store:Store
     @State private var index = 0
     var options: [(String,Feed)] {
-        var values:[(String,Feed)] = [("推荐",.recommended)]
+        var values:[(String,Feed)] = store.prefs.showRecommended ? [("推荐",.recommended)] : []
         if store.account != nil && store.prefs.showFollowing { values.append(("关注",.following)) }
-        if store.prefs.showHot { values.append(("热帖",.hot("1"))) }
+        if store.prefs.showHot || values.isEmpty { values.append(("热帖",.hot("1"))) }
         return values
     }
     var body: some View {
@@ -18,7 +18,12 @@ struct HomeView: View {
             }
             .padding(.bottom,6)
             let feed = options[min(index,options.count-1)].1
-            FeedView(feed:feed).id(feed)
+            FeedView(feed:feed).id(feed).overlay(alignment:.bottomTrailing) {
+                if store.prefs.refreshButton {
+                    Button("刷新",systemImage:"arrow.clockwise") { store.revision += 1 }
+                        .labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).padding()
+                }
+            }
         }
     }
 }
@@ -33,7 +38,7 @@ struct ForumView: View {
     @State private var categories:[String:Int] = [:]
     @State private var tabs:[Node] = []
     @State private var busy = false
-    @State private var term = ""
+    @State private var configured = false
     private var feed:Feed { extra ?? .forum(name,sort,cid) }
     var body: some View {
         FeedView(feed:feed,header:bar,onBatch:{ batch in
@@ -94,7 +99,14 @@ struct ForumView: View {
                 } label:{ Image(systemName:"ellipsis") }.disabled(busy)
             }
         }
-        .onAppear { store.remember(name) }
+        .onAppear {
+            if !configured {
+                configured = true
+                sort = store.prefs.stickySort
+                cid = sort == -1 ? 0 : -1
+            }
+            store.remember(name)
+        }
     }
     func action(_ signing:Bool) {
         guard var current = bar, !busy else { return }
@@ -132,14 +144,18 @@ struct FeedView: View {
     @State private var hotTabs:[Node] = []
     @State private var hotCode = ""
     @State private var count = 0
-    @State private var query = ""
+    @State private var following:Set<String>?
     var isHome: Bool {
         switch feed { case .recommended,.following,.hot: true; default:false }
     }
     var visible:[Story] {
         let rules = store.prefs.blacklist
         let read = rules.enabled && rules.hideRead && isHome ? Set(store.visits.map(\.tid)) : []
-        return rows.filter { !rules.hides($0) && !read.contains($0.tid) }
+        return rows.filter { s in
+            if rules.enabled && store.prefs.blockVideos && !s.video.isEmpty { return false }
+            if rules.enabled && store.prefs.onlyFollowing && feed == .recommended, let following, !following.contains(s.bar) { return false }
+            return !rules.hides(s) && !read.contains(s.tid)
+        }
     }
     var body: some View {
         ScrollView {
@@ -166,7 +182,7 @@ struct FeedView: View {
                 if !stories.isEmpty {
                     let dual = store.prefs.twoColumns
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10,alignment:.top),count:dual ? 2 : 1),spacing:10) {
-                        ForEach(stories) { story in StoryCard(story:story,dual:dual) }
+                        ForEach(stories) { story in StoryCard(story:story,dual:dual,bookmark:feed == .bookmarks) }
                     }.padding(.horizontal,dual ? 10 : 12)
                 }
                 if loading {
@@ -175,7 +191,9 @@ struct FeedView: View {
                     StatusView(message:problem,compact:!rows.isEmpty,retry:{ Task { await fetch(rows.isEmpty) } })
                 } else if started {
                     if stories.isEmpty { StatusView(message:rows.isEmpty ? "暂无内容" : "当前内容已被屏蔽规则隐藏",compact:!rows.isEmpty) }
-                    if cursor.hasMore || !cursor.pending.isEmpty {
+                    if stories.isEmpty && !rows.isEmpty && (cursor.hasMore || !cursor.pending.isEmpty) {
+                        Button("继续查找") { Task { await fetch(false) } }.padding()
+                    } else if cursor.hasMore || !cursor.pending.isEmpty {
                         MoreButton(key:String(count)) { Task { await fetch(false) } }
                     } else if !stories.isEmpty {
                         Text("已显示全部").font(.footnote).foregroundStyle(.secondary).padding()
@@ -215,6 +233,12 @@ struct FeedView: View {
         defer { if token == id { loading = false } }
         let start = reset ? Cursor() : cursor
         do {
+            if reset && store.prefs.onlyFollowing && store.prefs.blacklist.enabled && feed == .recommended && store.account != nil {
+                let forums = try await store.client.allBars()
+                try Task.checkCancellation()
+                following = Set(forums.map(\.name))
+                if forums.isEmpty { throw Failure("请先关注贴吧，或在屏蔽管理中关闭只推荐已关注的吧。") }
+            }
             let response = try await store.client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
             try Task.checkCancellation()
             guard token == id else { return }
@@ -236,6 +260,7 @@ struct FeedView: View {
 struct StoryCard: View {
     let story:Story
     var dual = false
+    var bookmark = false
     @EnvironmentObject private var store:Store
     var body: some View {
         VStack(alignment:.leading,spacing:store.prefs.compact ? 5 : 10) {
@@ -253,7 +278,7 @@ struct StoryCard: View {
                 if !dual { barLink }
             }
             if dual { barLink }
-            Button { store.open(story) } label: {
+            Button { openStory() } label: {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:6) {
                         if story.pinned { LabelPill(text:"置顶",color:.orange) }
@@ -275,7 +300,7 @@ struct StoryCard: View {
                     PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails)
                 }
             }
-            Button { store.open(story) } label: {
+            Button { openStory() } label: {
                 HStack(spacing:dual ? 10 : 22) {
                     if !dual && story.views > 0 { Label(story.views.brief,systemImage:"eye") }
                     Label(story.replies.brief,systemImage:"bubble.left")
@@ -288,7 +313,7 @@ struct StoryCard: View {
         .padding(dual ? 11 : 15)
         .background(.background,in:RoundedRectangle(cornerRadius:18))
         .contextMenu {
-            Button("打开帖子",systemImage:"arrow.up.right") { store.open(story) }
+            Button("打开帖子",systemImage:"arrow.up.right") { openStory() }
             if let link = story.link.secureURL { ShareLink(item:link) }
             Button("复制标题",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.title }
             if !story.author.id.isEmpty {
@@ -300,6 +325,10 @@ struct StoryCard: View {
                 }
             }
         }
+    }
+    func openStory() {
+        if bookmark { store.path.append(.savedThread(story.tid,story.pid)) }
+        else { store.open(story) }
     }
     @ViewBuilder var barLink: some View {
         if !story.bar.isEmpty {

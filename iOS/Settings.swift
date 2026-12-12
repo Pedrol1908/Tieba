@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct SettingsView:View {
     @EnvironmentObject var store:Store
@@ -35,6 +36,13 @@ struct SettingsView:View {
                 Slider(value:$store.prefs.fontScale,in:0.85...1.5,step:0.05)
             }
             Section("阅读习惯") {
+                Picker("吧内默认排序",selection:$store.prefs.stickySort) {
+                    Text("回复时间").tag(0); Text("发布时间").tag(1); Text("精品").tag(-1)
+                }
+                Toggle("收藏帖只看楼主",isOn:$store.prefs.bookmarkLZ)
+                Toggle("收藏帖倒序浏览",isOn:$store.prefs.bookmarkDescending)
+                Toggle("同时显示用户名和昵称",isOn:$store.prefs.showUsername)
+                Toggle("深色模式压暗图片",isOn:$store.prefs.darkenImages)
                 Toggle("自动加载下一页",isOn:$store.prefs.autoLoad)
                 Toggle("返回上次阅读位置",isOn:$store.prefs.resume)
                 Toggle("默认只看楼主",isOn:$store.prefs.lz)
@@ -55,6 +63,18 @@ struct SettingsView:View {
                 if store.prefs.useTail { TextField("小尾巴内容",text:$store.prefs.tail,axis:.vertical) }
             }
             Section {
+                if store.account != nil {
+                    Toggle("后台检查新消息",isOn:Binding(get:{ store.notificationsEnabled },set:{ on in
+                        if !on { store.prefs.notifyOwner = ""; store.scheduleRefresh(); return }
+                        let owner = store.selected
+                        Task {
+                            if (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true,
+                               owner == store.selected {
+                                store.prefs.notifyOwner = owner; store.scheduleRefresh()
+                            } else { store.alert = "请在系统设置中开启通知权限" }
+                        }
+                    }))
+                }
                 Toggle("无痕浏览",isOn:$store.prefs.privateHistory)
                 Toggle("记录浏览历史",isOn:$store.prefs.history)
                 Toggle("记录搜索历史",isOn:$store.prefs.saveSearch)
@@ -83,6 +103,9 @@ struct NavigationSettings:View {
     var body:some View {
         List {
             Section("首页") {
+                Toggle("显示推荐",isOn:$store.prefs.showRecommended)
+                Toggle("显示首页刷新按钮",isOn:$store.prefs.refreshButton)
+                Toggle("进吧显示最近访问",isOn:$store.prefs.showRecent)
                 Toggle("显示热帖",isOn:$store.prefs.showHot)
                 Toggle("显示关注动态",isOn:$store.prefs.showFollowing)
                 Picker("启动时打开",selection:$store.prefs.homepage) {
@@ -154,6 +177,8 @@ struct FiltersView:View {
     var body:some View {
         Form {
             Toggle("启用屏蔽",isOn:$store.prefs.blacklist.enabled)
+            Toggle("屏蔽视频帖",isOn:$store.prefs.blockVideos)
+            Toggle("首页只推荐已关注的吧",isOn:$store.prefs.onlyFollowing).disabled(store.account == nil)
             Toggle("隐藏置顶帖",isOn:$store.prefs.blacklist.hidePinned)
             Toggle("首页隐藏已读帖",isOn:$store.prefs.blacklist.hideRead)
             Section("关键词 · 同时过滤帖子、楼层和楼中楼") {

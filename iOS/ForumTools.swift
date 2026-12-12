@@ -24,11 +24,12 @@ struct SignView:View {
                 } else {
                     Button("一键签到 · \(candidates.count) 个吧") {
                         if store.prefs.confirmSign { confirm = true } else { start(candidates) }
-                    }.disabled(candidates.isEmpty || !store.canWrite || fetching)
+                    }.disabled(candidates.isEmpty || !store.canWrite || fetching || store.backgroundBusy)
                 }
             } footer: {
-                Text("只在本页前台逐个签到。双倍经验使用上游的 from_widget 参数，实际奖励由贴吧决定。取消勾选可排除该吧。")
+                Text("手动签到离开本页后停止。双倍经验使用上游的 from_widget 参数，实际奖励由贴吧决定。取消勾选可排除该吧。")
             }
+            ScheduledOptions()
             if fetching { ProgressView("读取关注列表") }
             if !issue.isEmpty { StatusView(message:issue,retry:{ Task { await load() } }) }
             if !report.isEmpty {
@@ -62,16 +63,24 @@ struct SignView:View {
         catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
     func start(_ list:[Bar]) {
-        guard !running && store.canWrite else { return }
+        guard !running && !store.backgroundBusy && store.canWrite else { return }
         let owner = store.selected
         running = true
+        store.manualSigning = true
         task = Task {
-            defer { running = false }
-            for (i,bar) in list.enumerated() {
+            defer { running = false; store.manualSigning = false }
+            var completed = Set<String>()
+            if store.prefs.useMSign {
+                do {
+                    completed = try await store.client.groupSign(list)
+                    for id in completed { report[id] = "已批量签到" }
+                } catch { issue = error.localizedDescription; return }
+            }
+            for (i,bar) in list.filter({ !completed.contains($0.id) }).enumerated() {
                 if i > 0 { try? await Task.sleep(for:.seconds(store.prefs.signDelay)) }
                 guard !Task.isCancelled && store.canWrite && store.selected == owner else { return }
                 do { try await store.client.sign(bar,bonus:store.prefs.doubleXP); report[bar.id] = "已签到" }
-                catch { report[bar.id] = error.localizedDescription }
+                catch { report[bar.id] = error.localizedDescription; if store.prefs.failStop { return } }
             }
         }
     }

@@ -116,6 +116,8 @@ struct RemoteImage: View {
     var url:URL?
     var size = 640
     var icon = "photo"
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var store:Store
     @State private var loaded:UIImage?
     @State private var failed = false
     var body: some View {
@@ -123,7 +125,7 @@ struct RemoteImage: View {
             if let loaded { Image(uiImage:loaded).resizable().scaledToFill() }
             else if failed || url == nil || icon != "photo" { Image(systemName:icon).foregroundStyle(.secondary) }
             else { ProgressView().controlSize(.small) }
-        }.clipped().task(id:url) {
+        }.clipped().brightness(scheme == .dark && store.prefs.darkenImages ? -0.14 : 0).task(id:url) {
             loaded = nil; failed = false
             guard let url else { return }
             do {

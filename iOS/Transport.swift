@@ -195,7 +195,7 @@ struct Client {
         if !read && reply.text("error_code","no","errno").isEmpty && !reply["error"]["errno"].present {
             throw Failure("没有收到成功确认，请刷新后核对结果。")
         }
-        if reply["anti"]["need_vcode"].yes || reply["need_vcode"].yes { throw Failure("需要在官方页面完成验证。") }
+        if reply["info"]["need_vcode"].yes || reply["anti"]["need_vcode"].yes || reply["need_vcode"].yes { throw Failure("需要在官方页面完成验证。") }
         return reply
     }
 

@@ -189,7 +189,7 @@ struct ForumHub:View {
                         .onDelete { store.savedBars.remove(atOffsets:$0) }
                 }
             }
-            if !store.recent.isEmpty {
+            if store.prefs.showRecent && !store.recent.isEmpty {
                 Section("最近访问") {
                     ForEach(store.recent.prefix(8),id:\.self) { name in barLink(name,"clock") }
                         .onDelete { store.recent.remove(atOffsets:$0) }
@@ -197,8 +197,11 @@ struct ForumHub:View {
             }
             if let a = store.account {
                 Section("关注的吧") {
+                    Picker("排序",selection:$store.prefs.barSort) {
+                        Text("热度").tag(0); Text("最新").tag(1); Text("等级").tag(2); Text("名称").tag(3)
+                    }.pickerStyle(.segmented)
                     NavigationLink("查看全部",value:Route.bars(a.id))
-                    ForEach(followed) { b in NavigationLink(value:Route.bar(b.name)) { BarRow(bar:b) } }
+                    ForEach(ordered) { b in NavigationLink(value:Route.bar(b.name)) { BarRow(bar:b) } }
                     if !errorText.isEmpty { Text(errorText).font(.caption).foregroundStyle(.secondary) }
                 }
             } else {
@@ -212,6 +215,16 @@ struct ForumHub:View {
             }
         }.task(id:store.selected) { await load() }.refreshable { await load() }
     }
+    var ordered:[Bar] {
+        followed.sorted { a,b in
+            switch store.prefs.barSort {
+            case 0 where a.heat != b.heat: return a.heat > b.heat
+            case 1 where a.id != b.id: return a.id.number > b.id.number
+            case 2 where a.level != b.level: return a.level > b.level
+            default: return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
     func barLink(_ name:String,_ icon:String) -> some View {
         NavigationLink(value:Route.bar(name)) { Label(name.barLabel,systemImage:icon) }
     }
@@ -220,8 +233,8 @@ struct ForumHub:View {
         store.path.append(.bar(name.clean.withoutBar)); name = ""
     }
     func load() async {
-        guard let a = store.account else { return }
-        do { errorText = ""; followed = try await store.client.bars(a.id,page:1).0 }
+        guard store.account != nil else { return }
+        do { errorText = ""; followed = try await store.client.allBars() }
         catch { if !Task.isCancelled { errorText = error.localizedDescription } }
     }
 }

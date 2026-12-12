@@ -44,12 +44,13 @@ extension Int {
 }
 
 struct Member: Identifiable, Hashable {
-    var id = "", name = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
+    var id = "", name = "", username = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
     var level = 0, fans = 0, follows = 0, posts = 0, topics = 0, likes = 0, bars = 0
     var followed = false
     init(_ n: Node = Node()) {
         id = n.text("id","user_id","uid","lz_uid")
         name = n.text("nameShow","name_show","show_nickname","showNickname","user_nickname","name","user_name","nickname").plain
+        username = n.text("name","user_name")
         portrait = n.text("portrait","user_portrait","portraith")
         intro = n.text("intro","display_intro","sign")
         age = n.text("tb_age")
@@ -75,7 +76,7 @@ struct Member: Identifiable, Hashable {
 
 struct Bar: Identifiable, Hashable {
     var id: String, name: String, avatar: String, summary: String
-    var members: Int, posts: Int, level: Int
+    var members: Int, posts: Int, level: Int, heat:Int
     var liked: Bool, signed: Bool
     init(_ n: Node = Node(), name fallback: String = "") {
         id = n.text("id","forum_id","fid")
@@ -85,6 +86,7 @@ struct Bar: Identifiable, Hashable {
         members = n.text("member_num","memberNum","member_count","concern_num").number
         posts = n.text("post_num","postNum","thread_num","thread_count").number
         level = n.text("level_id","user_level").number
+        heat = n["hot_num"].int
         liked = n["is_like"].yes || n["has_concerned"].yes
         signed = n["is_sign"].yes || n["sign_in_info"]["is_sign_in"].yes
     }

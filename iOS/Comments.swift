@@ -24,7 +24,7 @@ struct CommentView: View {
                         Avatar(portrait:post.author.portrait)
                         VStack(alignment:.leading,spacing:4) {
                             HStack(spacing:5) {
-                                Text(post.author.display).font(.subheadline.bold()).lineLimit(1)
+                                Text(displayName).font(.subheadline.bold()).lineLimit(1)
                                 if !story.author.id.isEmpty && post.author.id == story.author.id { LabelPill(text:"楼主") }
                                 if store.prefs.showLevel && post.author.level > 0 { LabelPill(text:"Lv.\(post.author.level)",color:.orange) }
                             }
@@ -73,6 +73,13 @@ struct CommentView: View {
                 }
             }
         }
+    }
+    var displayName:String {
+        let author = post.author
+        if store.prefs.showUsername && !author.username.isEmpty && author.username != author.display {
+            return author.display + " (@" + author.username + ")"
+        }
+        return author.display
     }
     var metadata:String {
         [post.floor > 0 ? "\(post.floor) 楼" : "",post.time.relative,store.prefs.showIP ? post.author.ip : ""]

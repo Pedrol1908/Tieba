@@ -17,8 +17,16 @@ PY
 )
 app=build/sim/Build/Products/Debug-iphonesimulator/Tieba.app
 id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
-xcrun simctl bootstatus "$device" -b
-xcrun simctl install "$device" "$app"
+if [[ $1 == boot ]]; then
+  echo "Booting $device"
+  xcrun simctl boot "$device"
+  xcrun simctl bootstatus "$device"
+  exit 0
+fi
+if [[ $1 == install ]]; then
+  xcrun simctl install "$device" "$app"
+  exit 0
+fi
 xcrun simctl launch "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee build/launch.txt
 sleep 13
 xcrun simctl io "$device" screenshot build/home.png

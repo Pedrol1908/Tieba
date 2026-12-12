@@ -3,6 +3,7 @@ import SwiftUI
 struct ThreadView:View {
     let tid:String
     let initialPID:String
+    var bookmark = false
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var story:Story?
@@ -86,7 +87,9 @@ struct ThreadView:View {
         .toolbar { ToolbarItem(placement:.topBarTrailing) { options } }
         .task(id:"\(store.revision)-\(reload)") {
             if !started {
-                started = true; order = store.prefs.descending ? 1:0; authorOnly = store.prefs.lz
+                started = true
+                order = (bookmark ? store.prefs.bookmarkDescending : store.prefs.descending) ? 1 : 0
+                authorOnly = bookmark ? store.prefs.bookmarkLZ : store.prefs.lz
                 await fetch(1,pid:initialPID)
             } else { await fetch(page,pid:active) }
         }

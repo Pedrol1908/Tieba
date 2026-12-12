@@ -26,5 +26,13 @@ func testModels(_ wire: Wire) throws {
     let rules = FilterRules(keywords:["内容"])
     precondition(rules.hides(items[0]))
     precondition(rules.blocks("屏蔽内容", Member()))
+    let words = Statistics.words(["小熊猫小熊猫","小熊猫吧","的了他"])
+    precondition(words == [Bucket(name:"小熊猫",count:3)])
+    let report = Statistics([mirror,items[0]])
+    precondition(report.total == 2 && report.threads == 1 && report.hours.count == 24)
+    precondition((try? guest.protoBody(wire,"PbPage",["kz":"1","pid":1,"floor_rn":4,"is_jumpfloor":1,"jumpfloor_num":15])) != nil)
+    precondition((try? enabled.protoBody(wire,"AddPollPost",["thread_id":1,"forum_id":2,"options":"1"])) != nil)
+    precondition((try? enabled.protoBody(wire,"AddPost",["tid":"1","fid":"2","content":"测试","quote_id":"3","sub_post_id":"4"])) != nil)
+    print("PASS: Chinese keyword analysis, statistics and reply, floor and poll payloads")
     print("PASS: guest, safe mode, ID lookup, ad filtering, author resolution, mirror post anchors and blocking")
 }

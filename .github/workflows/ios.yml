@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-${{ github.ref }}
+  group: device-27-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   device:
@@ -38,7 +38,9 @@ jobs:
           build/probe
 
       - name: Build and inspect arm64 IPA
-        run: bash Tools/device.sh
+        run: |
+          bash Tools/device.sh
+          python3 Tools/verify_ipa.py
       - uses: actions/upload-artifact@v6
         with:
           name: Tieba-iOS
@@ -59,8 +61,15 @@ jobs:
           xcodebuild -quiet -project Tieba.xcodeproj -scheme Tieba -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Boot simulator
+        timeout-minutes: 8
+        run: bash Tools/simulator.sh boot
+      - name: Install app
+        timeout-minutes: 4
+        run: bash Tools/simulator.sh install
       - name: Test launch
-        run: bash Tools/simulator.sh
+        timeout-minutes: 5
+        run: bash Tools/simulator.sh launch
       - uses: actions/upload-artifact@v6
         if: always()
         with:
