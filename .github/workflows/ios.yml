@@ -29,3 +29,10 @@ jobs:
           test "${sdk%%.*}" -ge 27
       - name: Swift protocol regression
         run: bash Tools/test.sh
+
+      - name: Probe guest reads
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]')
+        timeout-minutes: 4
+        run: |
+          xcrun swiftc -swift-version 5 iOS/{Wire,Transport,Models,Repository}.swift Tools/GuestCheck.swift -o build/probe
+          build/probe

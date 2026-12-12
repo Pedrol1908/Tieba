@@ -1,0 +1,236 @@
+import Foundation
+
+enum Feed: Hashable {
+    case recommended, hot(String), following
+    case forum(String, Int, Int), tab(String, String, String, Int, Int, Int)
+    case topic(HotTopic), search(String, String, Int, Bool)
+    case posts(String, Bool), bookmarks, messages(Int)
+}
+
+struct Cursor {
+    var page = 1, stamp = 0
+    var tag = "", last = "", forumID = ""
+    var pending = [String]()
+    var hasMore = true
+}
+struct Batch {
+    var stories = [Story]()
+    var next = Cursor()
+    var forum: Bar?
+    var categories = [String:Int]()
+    var tabs = [Node]()
+    var topics = [HotTopic]()
+    var note = ""
+    var recent: [String] = []
+}
+
+struct ThreadResult {
+    var story: Story
+    var comments: [Comment]
+    var page, total: Int
+    var more: Bool
+    var notice: String
+}
+
+extension Client {
+    func load(_ feed: Feed, cursor c: Cursor) async throws -> Batch {
+        var result = Batch()
+        let pn = c.page
+        let load = pn == 1 ? 1 : 2
+        var next = c
+        next.page += 1
+        switch feed {
+        case .recommended:
+            let obj = try await rpc("Personalized",["load_type":load,"pn":pn,"page_thread_count":11,"q_type":1,"new_net_type":1])
+            result.stories = Story.from(obj)
+        case let .hot(code):
+            let data = try await rpc("HotThreadList",["tabId":"1","tabCode":code])
+            result.stories = Story.from(data)
+            result.tabs = data["hotThreadTabInfo"].list
+            result.topics = data["topicList"].list.map(HotTopic.init)
+            next.hasMore = false
+        case .following:
+            let d = try await rpc("UserLike",["pageTag":c.tag,"lastRequestUnix":c.stamp,"followType":1,"loadType":load])
+            result.stories = Story.from(d)
+            next.tag = d["pageTag"].value
+            next.stamp = d["requestUnix"].int
+            next.hasMore = d["hasMore"].yes
+        case let .forum(name,sort,cid):
+            if !c.pending.isEmpty {
+                let ids = Array(c.pending.prefix(30))
+                let body: Object = ["forum_id":c.forumID,"forum_name":name,"pn":max(1,pn-1),"q_type":2,
+                                    "thread_ids":ids.joined(separator:","),"sort_type":sort]
+                let data = try await rpc("ThreadList",body)
+                next.page = pn
+                next.pending = Array(c.pending.dropFirst(ids.count))
+                result.stories = Story.from(data,forum:name)
+                next.hasMore = !next.pending.isEmpty || c.hasMore
+            } else {
+                let query: Object = ["kw":name.encoded,"pn":pn,"rn":90,"rn_need":30,"q_type":2,"load_type":load,
+                                      "st_type":"recom_flist","with_group":1,"sort_type":sort,
+                                      "is_good":cid >= 0 ? 1 : 0,"cid":max(cid,0)]
+                let data = try await rpc("FrsPage",query)
+                let forum = Bar(data["forum"],name:name)
+                guard forum.id.number > 0 else { throw Failure("没有找到这个吧") }
+                result.forum = forum
+                result.stories = Story.from(data,forum:name)
+                for k in data["forum"]["good_classify"].list {
+                    result.categories[k.text("class_name","name").or("全部")] = k.text("class_id","id").number
+                }
+                result.tabs = data["nav_tab_info"]["tab"].list
+                next.forumID = forum.id
+                next.pending = data["thread_id_list"].list.map(\.value).filter { $0.number > 0 }
+                next.hasMore = data["page"]["has_more"].yes
+            }
+        case let .tab(name,fid,title,id,type,sort):
+            let fields: Object = ["forum_id":fid,"tab_id":id,"tab_name":title,"tab_type":type,"is_general_tab":1,
+                                  "pn":pn,"rn":30,"last_thread_id":c.last.number,"sort_type":sort,"is_newfrs":1]
+            let data = try await rpc("GeneralTabList",fields)
+            result.stories = Story.from(data,forum:name)
+            next.hasMore = data["has_more"].yes
+            next.last = result.stories.last?.tid ?? ""
+        case let .topic(topic):
+            let data = try await web("/mo/q/newtopic/topicDetail",["topic_id":topic.id,"topic_name":topic.name,"is_new":"1",
+                "is_share":"1","pn":String(pn),"rn":"10","offset":String((pn-1)*10),"last_id":c.last])
+            let related = data["data"]["relate_thread"]
+            let rows = related["thread_list"].list
+            result.stories = rows.map { Story($0) }
+            next.hasMore = related["has_more"].yes || data["data"]["has_more"].yes
+            next.last = rows.last?["feed_id"].value ?? ""
+        case let .posts(uid,reply):
+            let data = try await rpc("UserPost",["uid":uid,"pn":pn,"rn":20,"need_content":1,"q_type":1,
+                                                 "is_thread":reply ? 0 : 1,"is_view_card":reply ? 0 : 1])
+            let rows = data["post_list"].list
+            if reply && rows.isEmpty && useMirror {
+                let archived = try await mirror(uid,page:pn)
+                result.stories = archived.map { Story($0,reply:true) }
+                result.note = "来自 eztb 只读镜像，可能有延迟"
+                next.hasMore = archived.count >= 30
+            } else {
+                result.stories = rows.filter { !$0["is_post_deleted"].yes }.map { Story($0,reply:reply) }
+                if reply && rows.isEmpty && !useMirror {
+                    result.note = "官方接口未返回回帖。可在隐私设置中选择使用第三方只读镜像。"
+                }
+            }
+        case let .search(word,forum,order,only):
+            let params = ["word":word,"kw":forum,"pn":String(pn),"rn":"30","only_thread":only ? "1":"0","sm":String(order)]
+            let data: Node
+            do {
+                if forum.isEmpty {
+                    let root = try await web("/mo/q/search/thread",["word":word,"pn":String(pn),"st":String(order),
+                        "tt":only ? "1":"2","rn":"30","ct":"1","is_use_zonghe":"1","cv":"99.9.101"])
+                    data = root["data"]
+                } else { data = try await form("/c/s/searchpost",params) }
+            } catch {
+                try Task.checkCancellation()
+                guard forum.isEmpty else { throw error }
+                data = try await form("/c/s/searchpost",params)
+            }
+            result.stories = data["post_list"].list.map { Story($0,forum:forum,reply:!only) }
+            next.hasMore = data["has_more"].yes || data["page"]["has_more"].yes
+        case .bookmarks:
+            let d = try await form("/c/f/post/threadstore",["rn":"20","offset":String((pn-1)*20),"user_id":account?.id ?? ""])
+            let rows = d["store_thread"].list
+            result.stories = rows.filter { !$0["is_deleted"].yes }.map { Story($0) }
+            next.hasMore = rows.count >= 20
+        case .messages(let kind):
+            let path = kind == 0 ? "replyme" : (kind == 1 ? "atme" : "agreeme")
+            let d = try await form("/c/u/feed/"+path,["pn":String(pn)])
+            result.stories = d.rows("reply_list","at_list","agree_list","like_list").map { Story($0,reply:true) }
+            next.hasMore = d["page"]["has_more"].yes
+        }
+        result.stories = result.stories.filter { $0.tid.number > 0 }.unique()
+        if result.stories.isEmpty && next.pending.isEmpty { next.hasMore = false }
+        result.next = next
+        return result
+    }
+
+    func thread(_ tid: String, pid: String, page: Int, authorOnly: Bool, order: Int, floor: Int = 0) async throws -> ThreadResult {
+        guard tid.number > 0 else { throw Failure("帖子编号无效") }
+        var query: Object = ["kz":tid,"pid":pid.number,"pn":pid.number > 0 ? 0 : page,"r":order,"lz":authorOnly ? 1 : 0,
+                             "rn":15,"with_floor":1,"floor_rn":4,"floor_sort_type":1,"q_type":2,"source_type":2,
+                             "st_type":"pb","obj_param1":"10"]
+        if floor > 0 { query["is_jumpfloor"] = 1; query["jumpfloor_num"] = floor }
+        let data = try await rpc("PbPage",query)
+        let users = Member.index(data)
+        var story = Story(data["thread"],users:users)
+        guard story.tid.number > 0 || !data["post_list"].list.isEmpty else { throw Failure("帖子已删除，或没有查看权限") }
+        story.tid = tid
+        story.bar = data["forum"]["name"].value.or(story.bar)
+        story.fid = data["forum"]["id"].value.or(story.fid)
+        var posts = data["post_list"].list.map { Comment($0, users) }
+        if page == 1 && pid.isEmpty && data["first_floor_post"].present && !posts.contains(where: { $0.floor == 1 }) {
+            posts.insert(Comment(data["first_floor_post"],users),at:0)
+        }
+        if let first = posts.first(where: { $0.floor == 1 }) {
+            if story.author.id.isEmpty { story.author = first.author }
+            story.pid = first.id
+        }
+        let meta = data["page"]
+        let current = max(1,meta["current_page"].int)
+        let total = max(current,meta.text("new_total_page","total_page").number)
+        return ThreadResult(story:story,comments:posts.unique(),page:current,total:total,
+                            more:meta["has_more"].yes || current < total,notice:data["partial_visible_toast"].value)
+    }
+
+    func subcomments(_ story: Story, post: String, sub: String, page: Int) async throws -> ([Comment],Int) {
+        let data = try await rpc("PbFloor",["forum_id":story.fid.number,"kz":story.tid,"pid":post,"spid":sub.number,"pn":page])
+        return (data["subpost_list"].list.map { Comment($0) }.unique(),max(1,data["page"]["total_page"].int))
+    }
+    func person(_ id: String) async throws -> Member {
+        guard id.number > 0 else { throw Failure("用户 ID 无效") }
+        var fields: Object = ["has_plist":1,"is_from_usercenter":1,"need_post_count":1,"page":1,"pn":1,"rn":20]
+        if let a = account { fields["uid"] = a.id }
+        if id != account?.id { fields["friend_uid"] = id; fields["is_guest"] = 1 }
+        let data = try await rpc("Profile",fields)
+        var member = Member(data["user"])
+        if member.likes == 0 { member.likes = data["user_agree_info"]["total_agree_num"].int }
+        guard member.id.number > 0 else { throw Failure("未找到该用户，请核对贴吧 ID") }
+        return member
+    }
+    func topics() async throws -> [HotTopic] {
+        let data = try await rpc("TopicList",["list_type":"all","call_from":"newbang","need_tab_list":"0"])
+        return data["topic_list"].list.map(HotTopic.init).unique()
+    }
+    func suggest(_ word: String) async throws -> [Bar] {
+        guard !word.isEmpty else { return [] }
+        let data = try await rpc("SearchSug",["word":word,"isforum":"1"])
+        return data["forum_list"].list.map { Bar($0) }.unique()
+    }
+    func findUsers(_ word: String) async throws -> [Member] {
+        let d = try await web("/mo/q/search/user",["word":word])["data"]
+        let key = d["exactMatch"].present ? "exactMatch" : "exact_match"
+        var users = d.rows("fuzzyMatch","fuzzy_match","user_list")
+        if d[key]["id"].present { users.insert(d[key],at:0) }
+        return users.map { Member($0) }.filter { $0.id.number > 0 }.unique()
+    }
+    func contacts(_ id: String, fans: Bool, page: Int) async throws -> ([Member],Bool,String) {
+        let d = try await form(fans ? "/c/u/fans/page" : "/c/u/follow/followList",["uid":id,"pn":String(page)])
+        let users = d.rows("user_list","follow_list").map { Member($0) }.unique()
+        return (users,!users.isEmpty && (d["page"]["has_more"].yes || d["has_more"].yes),d["tips_text"].value)
+    }
+    func bars(_ uid: String, page: Int) async throws -> ([Bar],Bool) {
+        if uid == account?.id {
+            let data = try await form("/c/f/forum/forumGuide",["sort_type":"0","call_from":"1","page_no":String(page),
+                                                               "res_num":"50","top_forum_num":"0"])
+            let bars = data["like_forum"].list.map { Bar($0) }.unique()
+            return (bars,!bars.isEmpty && data["like_forum_has_more"].yes)
+        }
+        let d = try await form("/c/f/forum/like",["page_no":String(page),"page_size":"50","uid":account?.id ?? "",
+                                                  "friend_uid":uid,"is_guest":"1"])
+        let users = (d["forum_list"]["non-gconforum"].list + d["common_forum_list"]["non-gconforum"].list).map { Bar($0) }.unique()
+        return (users,!users.isEmpty && d["has_more"].yes)
+    }
+    func allBars() async throws -> [Bar] {
+        guard let account else { throw Failure("请先登录") }
+        var page = 1, result: [Bar] = []
+        while true {
+            try Task.checkCancellation()
+            let (items,more) = try await bars(account.id,page:page)
+            let merged = (result + items).unique()
+            if !more || merged.count == result.count { return merged }
+            result = merged
+            page += 1
+        }
+    }
+}

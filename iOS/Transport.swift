@@ -248,3 +248,108 @@ struct Client {
         return a
     }
 }
+
+extension Client {
+    func sign(_ bar:Bar, bonus:Bool) async throws {
+        _ = try await form("/c/c/forum/sign",["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"])
+    }
+    func likeBar(_ bar:Bar) async throws {
+        _ = try await form(bar.liked ? "/c/c/forum/unlike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
+    }
+    func follow(_ user:Member) async throws {
+        guard !user.portrait.isEmpty else { throw Failure("未获取到用户标识") }
+        _ = try await form(user.followed ? "/c/c/user/unfollow":"/c/c/user/follow",["portrait":user.portrait,"authsid":"null"])
+    }
+    func block(_ user:Member, value:Bool) async throws {
+        let flags = value ? #"{"follow":1,"interact":1,"chat":1}"# : #"{"follow":0,"interact":0,"chat":0}"#
+        _ = try await form("/c/c/user/setUserBlack",["black_uid":user.id,"perm_list":flags])
+    }
+    func vote(_ story:Story, ids:[String]) async throws {
+        guard !ids.isEmpty else { throw Failure("请选择投票选项") }
+        _ = try await rpc("AddPollPost",["thread_id":story.tid,"forum_id":story.fid.number,"options":ids.joined(separator:",")])
+    }
+    func agree(_ story:Story, post:String = "", undo:Bool, dislike:Bool = false) async throws {
+        let params = ["thread_id":story.tid,"post_id":post.or(story.pid),"op_type":undo ? "1":"0",
+                      "obj_type":post.isEmpty ? "1":"3","agree_type":dislike ? "1":"2","forum_id":story.fid]
+        _ = try await form("/c/c/agree/opAgree",params)
+    }
+    func bookmark(_ story:Story, mark:String = "") async throws {
+        if story.collected && mark.isEmpty {
+            _ = try await form("/c/c/post/rmstore",["tid":story.tid,"fid":story.fid,"user_id":account?.id ?? ""])
+        } else {
+            let json = try JSONSerialization.data(withJSONObject:[["tid":story.tid,"pid":mark.or(story.pid).or("0"),"status":1] as Object])
+            _ = try await form("/c/c/post/addstore",["data":String(decoding:json,as:UTF8.self)])
+        }
+    }
+    func remove(_ story:Story, post:String?, nested:Bool = false, asManager:Bool = false) async throws {
+        var fields = ["fid":story.fid,"word":story.bar,"z":story.tid,"src":"1","is_vipdel":"0"]
+        let path:String
+        if let post {
+            path = "/c/c/bawu/delpost"
+            fields["pid"] = post
+            fields["isfloor"] = nested ? "1":"0"
+            fields["delete_my_post"] = asManager ? "0":"1"
+        } else {
+            path = "/c/c/bawu/delthread"
+            fields["delete_my_thread"] = asManager ? "0":"1"
+            fields["is_frs_mask"] = "0"
+        }
+        _ = try await form(path,fields)
+    }
+
+    private func uploadPart(_ path:String, data:Data, name:String, fields:[String:String]) async throws -> Node {
+        try Access.check(false,safe:safe,account:account)
+        guard let a = account else { throw Failure("请先登录") }
+        var values = ["_client_version":"12.52.1.0","_client_type":"2","_client_id":clientID,"_timestamp":String(now),
+                      "BDUSS":a.bduss,"stoken":a.stoken,"tbs":a.tbs,"cuid":cuid,"net_type":"1"]
+        values.merge(fields){ _,new in new }
+        values["sign"] = Self.signature(values)
+        var request = try basic("c.tieba.baidu.com",path,version:"12.52.1.0",timeout:25)
+        request.setValue("multipart/form-data; boundary=\(Self.boundary)",forHTTPHeaderField:"Content-Type")
+        request.httpBody = Self.multipart(data,token:nil,key:name,fields:values)
+        let result = try Self.checkedJSON(await Self.fetch(request))
+        guard result["error_code"].value == "0" else { throw Failure("服务器没有确认图片上传") }
+        return result
+    }
+    func uploadAvatar(_ bytes:Data) async throws {
+        _ = try await uploadPart("/c/c/img/portrait",data:bytes,name:"pic",fields:[:])
+    }
+    func upload(_ image:Data, width:Int, height:Int, bar:String, original:Bool) async throws -> String {
+        let size = 512_000
+        let resource = Insecure.MD5.hash(data:image).map { String(format:"%02x",$0) }.joined() + String(size)
+        var result = Node()
+        for start in stride(from:0,to:image.count,by:size) {
+            let end = min(image.count,start+size)
+            let fields = ["alt":"json","chunkNo":String(start/size+1),"forum_name":bar,"groupId":"1","height":String(height),
+                          "isFinish":end == image.count ? "1":"0","is_bjh":"0","pic_water_type":"2","resourceId":resource,
+                          "saveOrigin":original ? "1":"0","size":String(image.count),"small_flow_fname":bar,"width":String(width)]
+            result = try await uploadPart("/c/s/uploadPicture",data:image.subdata(in:start..<end),name:"chunk",fields:fields)
+        }
+        let id = result.text("picId","pic_id")
+        guard !id.isEmpty else { throw Failure("没有收到图片编号，草稿已保留") }
+        let info = result["picInfo"]["originPic"]
+        return "#(pic,\(id),\(info["width"].value.or(String(width))),\(info["height"].value.or(String(height))))"
+    }
+    func publish(_ draft:Draft, content:String) async throws -> String {
+        guard draft.uid == account?.id, draft.fid.number > 0, !draft.bar.isEmpty else { throw Failure("请重新确认发帖账号和目标贴吧") }
+        if draft.tid.isEmpty {
+            let params = ["content":content,"kw":draft.bar,"fid":draft.fid,"title":draft.title,"is_hide":draft.hidden ? "1":"0",
+                          "is_ntitle":draft.title.clean.isEmpty ? "1":"0","is_feedback":"0","reply_uid":"null","takephoto_num":"0",
+                          "name_show":account?.name ?? "","entrance_type":"1","vcode_tag":"12","new_vcode":"1",
+                          "anonymous":"1","call_from":"2","can_no_forum":"0"]
+            let d = try await form("/c/c/thread/add",params)
+            return d.text("tid","thread_id").or(d["thread"]["id"].value)
+        }
+        var data: Object = ["content":content,"fid":draft.fid,"kw":draft.bar,"tid":draft.tid,"name_show":account?.name ?? "",
+                            "anonymous":"1","entrance_type":"0","can_no_forum":"0","is_ad":"0","floor_num":"0",
+                            "new_vcode":"1","vcode_tag":"12","takephoto_num":"0","is_barrage":"0","is_feedback":"0"]
+        if draft.pid.isEmpty { data["post_from"] = "13"; data["barrage_time"] = "0" }
+        else {
+            data["quote_id"] = draft.pid; data["repostid"] = draft.pid; data["reply_uid"] = draft.authorID
+            if draft.sub.isEmpty { data["post_from"] = "0" } else { data["sub_post_id"] = draft.sub }
+        }
+        let result = try await rpc("AddPost",data)
+        guard result["pid"].value.number > 0 else { throw Failure(result.text("msg","pre_msg").or("回帖未得到确认，请刷新后核对。")) }
+        return result["pid"].value
+    }
+}
