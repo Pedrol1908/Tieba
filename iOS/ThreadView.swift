@@ -209,7 +209,7 @@ struct ThreadView:View {
             total = response.total
             more = response.more && (!append || posts.count > oldCount)
             notice = response.notice
-            if !pid.isEmpty || floor > 0 {
+            if pid.number > 0 || floor > 0 {
                 if let focus = posts.first(where:{ $0.id == pid || (floor > 0 && $0.floor == floor) }) {
                     target = focus.id; active = focus.id
                 } else if let parent = posts.first(where:{ $0.children.contains(where: { $0.id == pid }) }) {

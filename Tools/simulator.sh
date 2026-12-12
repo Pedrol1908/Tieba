@@ -27,13 +27,16 @@ if [[ $1 == install ]]; then
   xcrun simctl install "$device" "$app"
   exit 0
 fi
-xcrun simctl launch "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee build/launch.txt
-sleep 13
-xcrun simctl io "$device" screenshot build/home.png
-xcrun simctl ui "$device" appearance dark
-xcrun simctl openurl "$device" 'tieba-lite://f?kw=%E8%8B%B9%E6%9E%9C'
-sleep 9
-xcrun simctl io "$device" screenshot build/forum.png
-pid=$(awk -F': ' '/io.github.pedrol1908.tieba/ {print $2}' build/launch.txt | tail -1)
-ps -p "$pid" -o pid=,comm= | tee build/process.txt
-grep -F 'Tieba' build/process.txt
+for screen in home forum thread lookup settings; do
+  if [[ "$screen" == forum ]]; then xcrun simctl ui "$device" appearance dark; fi
+  if [[ "$screen" == lookup ]]; then xcrun simctl ui "$device" appearance light; fi
+  SIMCTL_CHILD_TIEBA_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee -a build/launch.txt
+  case "$screen" in
+    lookup|settings) sleep 5 ;;
+    *) sleep 15 ;;
+  esac
+  xcrun simctl io "$device" screenshot "build/$screen.png"
+  pid=$(awk -F': ' '/io.github.pedrol1908.tieba/ {print $2}' build/launch.txt | tail -1)
+  ps -p "$pid" -o pid=,comm= | tee -a build/process.txt
+done
+test "$(grep -c 'Tieba' build/process.txt)" -ge 5

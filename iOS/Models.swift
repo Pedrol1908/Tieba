@@ -20,7 +20,7 @@ extension String {
     }
     var portraitURL: URL? {
         if isEmpty { return nil }
-        return secureURL ?? ("https://tb.himg.baidu.com/sys/portrait/item/" + self).secureURL
+        return secureURL ?? ("https://himg.bdimg.com/sys/portrait/item/" + self).secureURL
     }
     var withoutBar: String { hasSuffix("吧") && count > 1 ? String(dropLast()) : self }
     var barLabel: String { isEmpty || hasSuffix("吧") ? self : self + "吧" }

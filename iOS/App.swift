@@ -244,6 +244,21 @@ struct RootView: View {
         .onChange(of:store.prefs.safe) { _,safe in
             if safe { store.prefs.autoOwner = ""; store.scheduleRefresh() }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            guard let preview = ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] else { return }
+            switch preview {
+            case "forum": store.path = [.bar("苹果")]
+            case "thread":
+                if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first {
+                    store.path = [.thread(first.tid,"")]
+                }
+            case "lookup": store.tab = .lookup
+            case "settings": store.path = [.settings]
+            default: break
+            }
+        }
+        #endif
         .onChange(of:store.tabs) { _,tabs in if !tabs.contains(store.tab) { store.tab = .home } }
     }
     @ViewBuilder func root(_ tab: SectionTab) -> some View {
