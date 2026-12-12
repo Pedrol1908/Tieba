@@ -1,0 +1,216 @@
+import SwiftUI
+
+struct SettingsView:View {
+    @EnvironmentObject var store:Store
+    @State private var clear = false
+    var body:some View {
+        Form {
+            Section {
+                Toggle("安全模式",isOn:$store.prefs.safe)
+                if !store.prefs.safe {
+                    Toggle("发布前提示风险",isOn:$store.prefs.warn)
+                    if store.account != nil { row("编辑资料","pencil",.edit) }
+                }
+            } footer: {
+                Text("默认只读。开启时禁止发布、点赞、收藏、关注、签到、上传和资料修改，仍可登录。使用非官方客户端写入可能触发账号限制。")
+            }
+            Section {
+                row("账号管理","person.crop.circle",.accounts)
+                row("屏蔽管理","eye.slash",.filters)
+                if store.canWrite { row("一键签到与黑名单","calendar",.sign) }
+                NavigationLink("底部导航与首页") { NavigationSettings() }
+            }
+            Section("外观") {
+                Picker("主题",selection:$store.prefs.dark) {
+                    Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2)
+                }
+                Picker("强调色",selection:$store.prefs.tint) {
+                    let names = ["蓝色","青色","靛蓝","橙色","粉色","绿色","紫色"]
+                    ForEach(names.indices,id:\.self) { i in Text(names[i]).tag(i) }
+                }
+                Toggle("顶栏着色",isOn:$store.prefs.tintedBar)
+                Toggle("双列列表",isOn:$store.prefs.twoColumns)
+                Toggle("紧凑模式",isOn:$store.prefs.compact)
+                LabeledContent("正文字号",value:"\(Int((store.prefs.fontScale*100).rounded()))%")
+                Slider(value:$store.prefs.fontScale,in:0.85...1.5,step:0.05)
+            }
+            Section("阅读习惯") {
+                Toggle("自动加载下一页",isOn:$store.prefs.autoLoad)
+                Toggle("返回上次阅读位置",isOn:$store.prefs.resume)
+                Toggle("默认只看楼主",isOn:$store.prefs.lz)
+                Toggle("默认倒序",isOn:$store.prefs.descending)
+                Toggle("显示 IP 属地",isOn:$store.prefs.showIP)
+                Toggle("显示吧等级",isOn:$store.prefs.showLevel)
+                Toggle("显示图片预览",isOn:$store.prefs.showPictures)
+                if store.prefs.showPictures {
+                    Picker("列表预览图数量",selection:$store.prefs.thumbnails) {
+                        Text("1 张").tag(1); Text("3 张").tag(3); Text("6 张").tag(6); Text("9 张").tag(9)
+                    }
+                }
+            }
+            Section("发布") {
+                Toggle("保存文字草稿",isOn:$store.prefs.rememberDrafts)
+                Toggle("上传时请求保留原图",isOn:$store.prefs.original)
+                Toggle("添加小尾巴",isOn:$store.prefs.useTail)
+                if store.prefs.useTail { TextField("小尾巴内容",text:$store.prefs.tail,axis:.vertical) }
+            }
+            Section {
+                Toggle("无痕浏览",isOn:$store.prefs.privateHistory)
+                Toggle("记录浏览历史",isOn:$store.prefs.history)
+                Toggle("记录搜索历史",isOn:$store.prefs.saveSearch)
+                Toggle("允许第三方回帖镜像",isOn:$store.prefs.mirror)
+            } header: { Text("隐私") } footer: {
+                Text("开启后，当官方回帖列表为空时，将向上游使用的 eztb 镜像发送公开用户 ID 与页码。不会转发百度登录信息。无痕浏览暂停本机历史记录。")
+            }
+            Section {
+                row("浏览历史","clock",.history)
+                Button("清理图片和网络缓存") {
+                    Pictures.thumbnails.removeAllObjects()
+                    URLCache.shared.removeAllCachedResponses()
+                    store.alert = "缓存已清理"
+                }
+                Button("清空浏览和搜索记录",role:.destructive) { clear = true }
+                row("关于与致谢","info.circle",.about)
+            }
+        }.navigationTitle("设置")
+        .confirmationDialog("清空本机浏览、进吧与搜索记录？",isPresented:$clear,titleVisibility:.visible) {
+            Button("清空",role:.destructive) { store.searches = []; store.visits = []; store.recent = [] }
+        }
+    }
+}
+struct NavigationSettings:View {
+    @EnvironmentObject var store:Store
+    var body:some View {
+        List {
+            Section("首页") {
+                Toggle("显示热帖",isOn:$store.prefs.showHot)
+                Toggle("显示关注动态",isOn:$store.prefs.showFollowing)
+                Picker("启动时打开",selection:$store.prefs.homepage) {
+                    ForEach(store.tabs) { tab in Text(tab.rawValue).tag(tab) }
+                }
+            }
+            Section("拖动调整底部顺序") {
+                ForEach(store.prefs.tabs) { item in
+                    Label(item.rawValue,systemImage:item.icon)
+                }.onMove { store.prefs.tabs.move(fromOffsets:$0,toOffset:$1) }
+            }
+            Section("可选入口") {
+                ForEach([SectionTab.forums,.lookup,.messages]) { item in
+                    Toggle(item.rawValue,isOn:Binding(get:{ store.prefs.tabs.contains(item) },set:{ on in
+                        store.prefs.tabs.removeAll { $0 == item }
+                        if on { store.prefs.tabs.insert(item,at:max(1,store.prefs.tabs.count-1)) }
+                    }))
+                }
+                Button("恢复默认导航") { store.prefs.tabs = SectionTab.allCases; store.prefs.homepage = .home }
+            }
+        }.environment(\.editMode,.constant(.active)).navigationTitle("导航")
+    }
+}
+struct HistoryView:View {
+    @EnvironmentObject var store:Store
+    @State private var text = ""
+    @State private var index = 0, clear = false
+    var body:some View {
+        List {
+            Picker("历史类型",selection:$index) { Text("帖子").tag(0); Text("贴吧").tag(1); Text("搜索").tag(2) }.pickerStyle(.segmented)
+            if index == 0 {
+                ForEach(store.visits.filter { text.isEmpty || ($0.title+$0.bar).localizedCaseInsensitiveContains(text) }) { h in
+                    NavigationLink(value:Route.thread(h.tid,store.prefs.resume ? h.pid : "")) {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(h.title).lineLimit(2)
+                            Text(h.bar.barLabel + " · " + h.at.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.swipeActions { Button("删除",role:.destructive) { store.visits.removeAll { $0.tid == h.tid } } }
+                }
+                if store.visits.isEmpty { StatusView(message:"暂无浏览历史") }
+            } else {
+                let rows = index == 1 ? store.recent : store.searches
+                ForEach(rows.filter { text.isEmpty || $0.localizedCaseInsensitiveContains(text) },id:\.self) { value in
+                    NavigationLink(value: index == 1 ? Route.bar(value) : Route.search("",value)) { Text(value) }
+                        .swipeActions {
+                            Button("删除",role:.destructive) {
+                                if index == 1 { store.recent.removeAll { $0 == value } }
+                                else { store.searches.removeAll { $0 == value } }
+                            }
+                        }
+                }
+                if rows.isEmpty { StatusView(message:"暂无记录") }
+            }
+        }.navigationTitle("浏览历史").searchable(text:$text)
+        .toolbar { Button("清空",systemImage:"trash") { clear = true } }
+        .confirmationDialog("确定清空当前分类？",isPresented:$clear,titleVisibility:.visible) {
+            Button("清空",role:.destructive) {
+                if index == 0 { store.visits = [] } else if index == 1 { store.recent = [] } else { store.searches = [] }
+            }
+        }
+    }
+}
+struct FiltersView:View {
+    @EnvironmentObject var store:Store
+    @State private var word = "", forum = "", uid = ""
+    var body:some View {
+        Form {
+            Toggle("启用屏蔽",isOn:$store.prefs.blacklist.enabled)
+            Toggle("隐藏置顶帖",isOn:$store.prefs.blacklist.hidePinned)
+            Toggle("首页隐藏已读帖",isOn:$store.prefs.blacklist.hideRead)
+            Section("关键词 · 同时过滤帖子、楼层和楼中楼") {
+                entry("输入关键词",$word) {
+                    if !store.prefs.blacklist.keywords.contains(word.clean) { store.prefs.blacklist.keywords.append(word.clean) }
+                }
+                ForEach(store.prefs.blacklist.keywords,id:\.self) { Text($0) }.onDelete { store.prefs.blacklist.keywords.remove(atOffsets:$0) }
+            }
+            Section("屏蔽的吧") {
+                entry("输入吧名",$forum) {
+                    let name = forum.clean.withoutBar
+                    if !store.prefs.blacklist.bars.contains(name) { store.prefs.blacklist.bars.append(name) }
+                }
+                ForEach(store.prefs.blacklist.bars,id:\.self) { Text($0.barLabel) }.onDelete { store.prefs.blacklist.bars.remove(atOffsets:$0) }
+            }
+            Section("本地屏蔽用户") {
+                entry("输入用户 ID",$uid) {
+                    if uid.clean.number > 0 { store.prefs.blacklist.members[uid.clean] = uid.clean }
+                }
+                ForEach(store.prefs.blacklist.members.keys.sorted(),id:\.self) { key in
+                    LabeledContent(store.prefs.blacklist.members[key] ?? key,value:key)
+                        .swipeActions { Button("移除",role:.destructive) { store.prefs.blacklist.members[key] = nil } }
+                }
+            }
+        }.navigationTitle("屏蔽管理")
+    }
+    func entry(_ label:String,_ text:Binding<String>,action:@escaping ()->Void) -> some View {
+        HStack {
+            TextField(label,text:text)
+            Button("添加") { action(); text.wrappedValue = "" }.disabled(text.wrappedValue.clean.isEmpty)
+        }
+    }
+}
+struct AboutView:View {
+    @State private var license = ""
+    var body:some View {
+        List {
+            Section {
+                VStack(spacing:10) {
+                    Image(systemName:"bubble.left.and.text.bubble.right.fill").font(.largeTitle).foregroundStyle(.tint)
+                    Text("贴吧 Lite").font(.title2.bold())
+                    Text("iOS 1.8.9 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")").font(.caption)
+                    Text("非官方第三方客户端，与百度公司无关。仅供学习交流，禁止商业用途。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }.padding(.vertical).frame(maxWidth:.infinity)
+            }
+            Section("项目") {
+                Link("iOS 源码",destination:URL(string:"https://github.com/Pedrol1908/Tieba")!)
+                Link("版本与更新",destination:URL(string:"https://github.com/Pedrol1908/Tieba/releases")!)
+                Link("问题反馈",destination:URL(string:"https://github.com/Pedrol1908/Tieba/issues")!)
+                NavigationLink("GNU GPL v3") {
+                    ScrollView { Text(license).textSelection(.enabled).font(.footnote.monospaced()).padding() }.navigationTitle("GPL v3")
+                }
+            }
+            Section("致谢") {
+                Link("Aur5411 · TiebaApp 1.8.9",destination:URL(string:"https://github.com/Aur5411/TiebaApp")!)
+                Link("HuanCheng65 · TiebaLite",destination:URL(string:"https://github.com/HuanCheng65/TiebaLite")!)
+                Text("感谢上游贡献者、公开协议维护者、eztb 和参与反馈的用户。").font(.subheadline)
+            }
+        }.navigationTitle("关于").task {
+            if let url = Bundle.main.url(forResource:"LICENSE",withExtension:nil) { license = (try? String(contentsOf:url,encoding:.utf8)) ?? "" }
+        }
+    }
+}

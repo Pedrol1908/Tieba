@@ -1,0 +1,265 @@
+import SwiftUI
+import Combine
+import Security
+
+enum Route: Hashable {
+    case bar(String), thread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
+    case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
+    case forumDetails(Bar), edit, drafts, about
+}
+enum SectionTab: String, Codable, CaseIterable, Identifiable {
+    case home = "首页", forums = "进吧", lookup = "查人", messages = "消息", me = "我的"
+    var id: Self { self }
+    var icon: String {
+        switch self {
+        case .home: "house"
+        case .forums: "square.grid.2x2"
+        case .lookup: "person.crop.circle.badge.magnifyingglass"
+        case .messages: "bubble.left.and.bubble.right"
+        case .me: "person"
+        }
+    }
+}
+struct Preferences: Codable {
+    var safe = true, mirror = false, history = true, saveSearch = true, warn = false
+    var dark = 0, tint = 0, tintedBar = false, twoColumns = false, fontScale = 1.0
+    var showPictures = true, thumbnails = 3, original = false, showIP = true, showLevel = true
+    var compact = false, autoLoad = true, resume = true, descending = false, lz = false
+    var showHot = true, showFollowing = true, homepage = SectionTab.home, tabs = SectionTab.allCases
+    var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
+    var blacklist = FilterRules()
+    var tail = "", useTail = false, rememberDrafts = true
+    var privateHistory = false
+    var accent: Color { [.blue,.teal,.indigo,.orange,.pink,.green,.purple][min(max(tint,0),6)] }
+}
+enum Keychain {
+    private static var base: [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:Bundle.main.bundleIdentifier ?? "Tieba",
+         kSecAttrAccount as String:"tieba-accounts-v1"]
+    }
+    static func read() -> [Account] {
+        var q = base
+        q[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary,&result) == errSecSuccess, let data = result as? Data else { return [] }
+        return (try? JSONDecoder().decode([Account].self, from:data)) ?? []
+    }
+    static func save(_ accounts:[Account]) throws {
+        let q = base as CFDictionary
+        if accounts.isEmpty {
+            let result = SecItemDelete(q)
+            if result != errSecSuccess && result != errSecItemNotFound { throw Failure("无法移除钥匙串中的账号") }
+            return
+        }
+        let attrs: [String:Any] = [kSecValueData as String:try JSONEncoder().encode(accounts),
+            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        var result = SecItemUpdate(q,attrs as CFDictionary)
+        if result == errSecItemNotFound { result = SecItemAdd(base.merging(attrs){ _,new in new } as CFDictionary,nil) }
+        guard result == errSecSuccess else { throw Failure("钥匙串不可用（\(result)），请检查应用签名。") }
+    }
+}
+enum Local {
+    static func read<T:Decodable>(_ key:String,_ initial:T) -> T {
+        guard let data = UserDefaults.standard.data(forKey:key) else { return initial }
+        return (try? JSONDecoder().decode(T.self,from:data)) ?? initial
+    }
+    static func save<T:Encodable>(_ key:String,_ value:T) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data,forKey:key) }
+    }
+}
+
+@MainActor final class Store: ObservableObject {
+    @Published var path = [Route]()
+    @Published var prefs = Local.read("preferences",Preferences()) { didSet { Local.save("preferences",prefs) } }
+    @Published var visits = Local.read("visits",[Visit]()) { didSet { Local.save("visits",visits) } }
+    @Published var recent = Local.read("recent",[String]()) { didSet { Local.save("recent",recent) } }
+    @Published var searches = Local.read("searches",[String]()) { didSet { Local.save("searches",searches) } }
+    @Published var drafts = Local.read("drafts",[Draft]()) { didSet { Local.save("drafts",drafts) } }
+    @Published var savedBars = Local.read("pinnedBars",[String]()) { didSet { Local.save("pinnedBars",savedBars) } }
+    @Published private(set) var accounts = Keychain.read()
+    @Published private(set) var selected = UserDefaults.standard.string(forKey:"selectedID") ?? ""
+    @Published var tab = SectionTab.home
+    @Published var login = false
+    @Published var draft: Draft?
+    @Published var alert = ""
+    @Published var revision = 0
+    @Published var unread = 0
+    @Published var pasteID = ""
+    let cuid: String
+    var account: Account? { accounts.first { $0.id == selected } }
+    var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid) }
+    var canWrite: Bool { account != nil && !prefs.safe }
+    var tabs: [SectionTab] {
+        var list = prefs.tabs.filter { $0 != .messages || account != nil }
+        if !list.contains(.home) { list.insert(.home,at:0) }
+        if !list.contains(.me) { list.append(.me) }
+        return list
+    }
+    init() {
+        let id = UserDefaults.standard.string(forKey:"installation") ?? (UUID().uuidString.replacingOccurrences(of:"-",with:"")+"|0")
+        cuid = id
+        UserDefaults.standard.set(id,forKey:"installation")
+        tab = tabs.contains(prefs.homepage) ? prefs.homepage : .home
+    }
+    func switchTo(_ id:String) {
+        selected = id
+        UserDefaults.standard.set(id,forKey:"selectedID")
+        unread = 0
+        path = []
+        tab = .me
+        revision += 1
+    }
+    func store(_ a:Account, activate:Bool = true) throws {
+        let all = [a] + accounts.filter { $0.id != a.id }
+        try Keychain.save(all)
+        accounts = all
+        if activate { switchTo(a.id) }
+    }
+    func removeAccount(_ id:String) {
+        do {
+            let all = accounts.filter { $0.id != id }
+            try Keychain.save(all)
+            accounts = all
+            drafts.removeAll { $0.uid == id }
+            if selected == id { switchTo("") }
+        } catch { alert = error.localizedDescription }
+    }
+    func compose(_ input:Draft) {
+        if account == nil { login = true; return }
+        guard !prefs.safe else { alert = "安全模式已开启"; return }
+        var value = input
+        value.uid = selected
+        draft = drafts.first { $0.id == value.id } ?? value
+    }
+    func saveDraft(_ value:Draft) {
+        drafts.removeAll { $0.id == value.id }
+        if prefs.rememberDrafts && (!value.title.clean.isEmpty || !value.text.clean.isEmpty) { drafts.insert(value,at:0) }
+    }
+    func record(_ story:Story, pid:String) {
+        guard prefs.history && !prefs.privateHistory else { return }
+        let item = Visit(tid:story.tid,title:story.title,bar:story.bar,pid:pid)
+        visits = [item] + visits.filter { $0.id != item.id }.prefix(499)
+    }
+    func remember(_ name:String) {
+        guard prefs.history && !prefs.privateHistory && !name.isEmpty else { return }
+        recent = [name] + recent.filter { $0 != name }.prefix(49)
+    }
+    func rememberSearch(_ word:String) {
+        if prefs.saveSearch && !prefs.privateHistory && !word.isEmpty {
+            searches = [word] + searches.filter { $0 != word }.prefix(39)
+        }
+    }
+    func open(_ story:Story) {
+        let last = prefs.resume ? visits.first { $0.tid == story.tid }?.pid ?? "" : ""
+        path.append(.thread(story.tid,story.isReply ? story.pid : last))
+    }
+    func followURL(_ url:URL) -> Bool {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let q = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        func value(_ key:String) -> String { q.first { $0.name == key }?.value ?? "" }
+        let custom = url.scheme == "tieba-lite"
+        guard custom || ["tieba.baidu.com","tieba.baidu.cn"].contains(url.host?.lowercased()) else { return false }
+        let action = custom ? url.host : parts.first
+        let id = parts.last ?? ""
+        if action == "p" && id.number > 0 {
+            path.append(.thread(id,value("pid").or(url.fragment ?? ""))); return true
+        }
+        if action == "f" && !value("kw").isEmpty { path.append(.bar(value("kw"))); return true }
+        if action == "user" && id.number > 0 { path.append(.profile(id)); return true }
+        return false
+    }
+    func updateInbox() async {
+        guard let a = account else { return }
+        if let d = try? await client.form("/c/s/msg",["bookmark":"1"]), selected == a.id {
+            let m = d["message"].present ? d["message"] : d
+            unread = m["replyme"].int + m["atme"].int + m["agreeme"].int
+        }
+    }
+}
+
+@main struct TiebaApp: App {
+    @StateObject private var store = Store()
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(store)
+                .tint(store.prefs.accent)
+                .preferredColorScheme(store.prefs.dark == 0 ? nil : (store.prefs.dark == 1 ? .light : .dark))
+                .onOpenURL { _ = store.followURL($0) }
+        }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) var phase
+    var body: some View {
+        NavigationStack(path:$store.path) {
+            TabView(selection:$store.tab) {
+                ForEach(store.tabs) { entry in
+                    Tab(entry.rawValue,systemImage:entry.icon,value:entry) {
+                        root(entry).id(store.selected + entry.rawValue)
+                    }.badge(entry == .messages ? store.unread : 0)
+                }
+            }
+            .tabBarMinimizeBehavior(.onScrollDown)
+            .navigationTitle(store.tab == .home ? "贴吧 Lite" : store.tab.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(store.prefs.tintedBar ? store.prefs.accent.opacity(0.14) : Color.clear, for:.navigationBar)
+            .toolbar {
+                ToolbarItem(placement:.topBarLeading) {
+                    Button { store.tab = .me } label: { Avatar(portrait:store.account?.portrait ?? "",size:31) }
+                        .accessibilityLabel("我的贴吧")
+                }
+                ToolbarItemGroup(placement:.topBarTrailing) {
+                    Button { store.path.append(.search("","")) } label: { Image(systemName:"magnifyingglass") }.accessibilityLabel("搜索")
+                    if store.tab == .me {
+                        Button { store.path.append(.settings) } label: { Image(systemName:"gearshape") }.accessibilityLabel("设置")
+                    } else { DisplayMenu() }
+                }
+            }
+            .navigationDestination(for:Route.self) { route in destination(route) }
+        }
+        .sheet(isPresented:$store.login) { LoginView() }
+        .sheet(item:$store.draft) { draft in Composer(initial:draft) }
+        .alert("贴吧 Lite",isPresented:Binding(get:{ !store.alert.isEmpty },set:{ if !$0 { store.alert = "" } })) {
+            Button("好",role:.cancel) {}
+        } message: { Text(store.alert) }
+        .task(id:store.selected) { await store.updateInbox() }
+        .onChange(of:phase) { _,phase in if phase == .active { Task { await store.updateInbox() } } }
+        .onChange(of:store.tabs) { _,tabs in if !tabs.contains(store.tab) { store.tab = .home } }
+    }
+    @ViewBuilder func root(_ tab: SectionTab) -> some View {
+        switch tab {
+        case .home: HomeView()
+        case .forums: ForumHub()
+        case .lookup: LookupView()
+        case .messages: MessagesView()
+        case .me: MyView()
+        }
+    }
+    @ViewBuilder func destination(_ route:Route) -> some View {
+        switch route {
+        case .bar(let name): ForumView(name:name)
+        case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid)
+        case .profile(let uid): ProfileView(uid:uid)
+        case .analysis(let uid): AnalysisView(uid:uid)
+        case .contacts(let uid,let fans): ContactsView(uid:uid,fans:fans)
+        case .bars(let uid): BarList(uid:uid)
+        case .search(let name,let query): SearchView(forum:name,initial:query)
+        case .topics: TopicsView()
+        case .list(let feed,let title): FeedView(feed:feed).navigationTitle(title)
+        case .settings: SettingsView()
+        case .accounts: AccountsView()
+        case .history: HistoryView()
+        case .filters: FiltersView()
+        case .sign: SignView()
+        case .toolbox: ToolboxView()
+        case .forumDetails(let bar): DetailsView(bar:bar)
+        case .edit: EditView()
+        case .drafts: DraftsView()
+        case .about: AboutView()
+        }
+    }
+}

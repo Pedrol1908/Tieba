@@ -1,0 +1,236 @@
+import SwiftUI
+
+struct CommentView: View {
+    let post:Comment
+    let story:Story
+    var highlight = false
+    var parent = ""
+    var open:()->Void = {}
+    var refresh:()->Void = {}
+    @EnvironmentObject var store:Store
+    @State private var deleting = false, busy = false
+    @State private var liked:Bool?
+    @State private var errorText = ""
+    private var isLiked:Bool { liked ?? post.liked }
+    var children:[Comment] { post.children.filter { !store.prefs.blacklist.blocks($0.text,$0.author) } }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:9) {
+                Button {
+                    if post.author.id.number > 0 { store.path.append(.profile(post.author.id)) }
+                } label: {
+                    HStack(spacing:9) {
+                        Avatar(portrait:post.author.portrait)
+                        VStack(alignment:.leading,spacing:4) {
+                            HStack(spacing:5) {
+                                Text(post.author.display).font(.subheadline.bold()).lineLimit(1)
+                                if !story.author.id.isEmpty && post.author.id == story.author.id { LabelPill(text:"楼主") }
+                                if store.prefs.showLevel && post.author.level > 0 { LabelPill(text:"Lv.\(post.author.level)",color:.orange) }
+                            }
+                            Text(metadata).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }.buttonStyle(.plain)
+                Spacer()
+                menu
+            }
+            ContentView(parts:post.body)
+            if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
+            if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) {
+                VStack(alignment:.leading,spacing:8) {
+                    ForEach(children.prefix(3)) { child in
+                        Button(action:open) {
+                            Text(child.author.display + "  ").foregroundStyle(Color.accentColor).fontWeight(.medium)
+                                + Text(child.text).foregroundStyle(Color.primary)
+                        }.buttonStyle(.plain).font(.subheadline).multilineTextAlignment(.leading).lineLimit(3)
+                        let images = child.body.map(\.image).filter { !$0.isEmpty }
+                        if !images.isEmpty && store.prefs.showPictures { PhotoGrid(links:images).frame(maxWidth:240) }
+                    }
+                    Button("查看 \(max(post.count,post.children.count)) 条楼中楼 ›",action:open).font(.subheadline.weight(.medium))
+                }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                .background(Color(.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
+            }
+            HStack(spacing:18) {
+                Spacer()
+                if store.canWrite {
+                    Button("回复",systemImage:"bubble.left") { reply() }
+                    Button {
+                        vote(false)
+                    } label: {
+                        let diff = isLiked == post.liked ? 0 : (isLiked ? 1 : -1)
+                        Label(max(0,post.likes+diff).brief,systemImage:isLiked ? "hand.thumbsup.fill":"hand.thumbsup")
+                    }.disabled(busy)
+                } else if post.likes > 0 { Label(post.likes.brief,systemImage:"hand.thumbsup").foregroundStyle(.secondary) }
+            }.font(.footnote)
+        }
+        .padding(16).background(highlight ? store.prefs.accent.opacity(0.09) : Color.clear)
+        .alert(errorText,isPresented:Binding(get:{ !errorText.isEmpty },set:{ if !$0 { errorText = "" } })) { Button("好",role:.cancel) {} }
+        .confirmationDialog("确定删除这条回复？此操作不可撤销。",isPresented:$deleting,titleVisibility:.visible) {
+            Button("删除回复",role:.destructive) {
+                Task {
+                    do { try await store.client.remove(story,post:post.id,nested:!parent.isEmpty); refresh() }
+                    catch { errorText = error.localizedDescription }
+                }
+            }
+        }
+    }
+    var metadata:String {
+        [post.floor > 0 ? "\(post.floor) 楼" : "",post.time.relative,store.prefs.showIP ? post.author.ip : ""]
+            .filter { !$0.isEmpty }.joined(separator:"  ·  ")
+    }
+    var menu:some View {
+        Menu {
+            Button("复制内容",systemImage:"doc.on.doc") { UIPasteboard.general.string = post.text }
+            if !post.author.id.isEmpty {
+                Button("复制贴吧 ID",systemImage:"person.text.rectangle") { UIPasteboard.general.string = post.author.id }
+                Button("屏蔽作者",systemImage:"eye.slash") { store.prefs.blacklist.members[post.author.id] = post.author.display }
+            }
+            if let url = "https://tieba.baidu.com/p/\(story.tid)?pid=\(post.id)#\(post.id)".secureURL { ShareLink(item:url) }
+            if store.canWrite {
+                Button("踩",systemImage:"hand.thumbsdown") { vote(true) }
+                Button("收藏到此楼",systemImage:"bookmark") {
+                    Task {
+                        do { try await store.client.bookmark(story,mark:post.id); errorText = "已收藏到此楼" }
+                        catch { errorText = error.localizedDescription }
+                    }
+                }
+                if post.author.id == store.selected && post.floor != 1 {
+                    Button("删除回复",systemImage:"trash",role:.destructive) { deleting = true }
+                }
+            }
+        } label: { Image(systemName:"ellipsis").padding(6).foregroundStyle(.secondary) }
+    }
+    func vote(_ down:Bool) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await store.client.agree(story,post:post.id,undo:!down && isLiked,dislike:down)
+                liked = down ? false : !isLiked
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+    func reply() {
+        store.compose(Draft(fid:story.fid,bar:story.bar,tid:story.tid,pid:parent.or(post.id),
+                            sub:parent.isEmpty ? "" : post.id,authorID:post.author.id,target:post.author.display))
+    }
+}
+
+private enum Block {
+    case text(AttributedString), photo(Int), audio(URL)
+}
+struct ContentView: View {
+    let parts:[Segment]
+    @EnvironmentObject var store:Store
+    @State private var gallery:GallerySelection?
+    var images:[String] { parts.map(\.image).filter { $0.secureURL != nil } }
+    private var blocks:[Block] {
+        var out:[Block] = [], line = AttributedString(), pic = 0
+        func flush() {
+            if !line.characters.isEmpty { out.append(.text(line)); line = AttributedString() }
+        }
+        for p in parts {
+            if p.image.secureURL != nil { flush(); out.append(.photo(pic)); pic += 1; continue }
+            if let audio = p.voice.secureURL { flush(); out.append(.audio(audio)); continue }
+            var rich = AttributedString(p.text.or(p.link))
+            if p.uid.number > 0 { rich.link = URL(string:"tieba-lite://user/\(p.uid)") }
+            else if let url = p.link.secureURL { rich.link = url }
+            line.append(rich)
+        }
+        flush()
+        return out
+    }
+    var body:some View {
+        let items = blocks
+        let links = images
+        VStack(alignment:.leading,spacing:9) {
+            ForEach(items.indices,id:\.self) { i in
+                switch items[i] {
+                case let .text(text):
+                    Text(text).font(.system(size:17 * store.prefs.fontScale)).lineSpacing(5)
+                        .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                        .environment(\.openURL,OpenURLAction { url in store.followURL(url) ? .handled : .systemAction })
+                case let .photo(index):
+                    if links.indices.contains(index) {
+                        Button {
+                            gallery = GallerySelection(links:links,index:index)
+                        } label: {
+                            if store.prefs.showPictures {
+                                InlinePhoto(url:links[index].secureURL)
+                            } else { Label("查看图片 \(index+1)",systemImage:"photo") }
+                        }.buttonStyle(.plain)
+                    }
+                case let .audio(url): PlayerView(url:url,audio:true)
+                }
+            }
+        }.fullScreenCover(item:$gallery) { item in GalleryView(selection:item) }
+    }
+}
+private struct InlinePhoto:View {
+    var url:URL?
+    @State private var image:UIImage?
+    @State private var failed = false
+    var body:some View {
+        Group {
+            if let image { Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:640) }
+            else if failed { Label("轻触载入原图",systemImage:"photo") }
+            else { ProgressView().frame(height:140).frame(maxWidth:.infinity) }
+        }.clipShape(.rect(cornerRadius:12)).task(id:url) {
+            guard let url else { return }
+            do { image = try await Pictures.image(url,size:1200) }
+            catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+struct SubPostsView:View {
+    let story:Story
+    let parent:Comment
+    let anchor:String
+    @EnvironmentObject var store:Store
+    @Environment(\.dismiss) var dismiss
+    @State private var children = [Comment]()
+    @State private var page = 0, total = 1
+    @State private var loading = false
+    @State private var problem = ""
+    var body:some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:0) {
+                        VStack(alignment:.leading,spacing:10) {
+                            MemberRow(user:parent.author)
+                            ContentView(parts:parent.body)
+                        }.padding().frame(maxWidth:.infinity,alignment:.leading).background(Color(.secondarySystemBackground))
+                        ForEach(children) { child in
+                            if !store.prefs.blacklist.blocks(child.text,child.author) {
+                                CommentView(post:child,story:story,highlight:child.id == anchor,parent:parent.id,refresh:{ Task { await fetch(1) } })
+                                    .id(child.id)
+                                Divider()
+                            }
+                        }
+                        if loading { ProgressView().padding().frame(maxWidth:.infinity) }
+                        else if !problem.isEmpty { StatusView(message:problem,retry:{ Task { await fetch(page+1) } }) }
+                        else if page < total { MoreButton(key:String(page)) { Task { await fetch(page+1) } } }
+                        else if children.isEmpty { StatusView(message:"暂无回复") }
+                    }
+                }.refreshable { await fetch(1) }
+                .task { await fetch(1); if !anchor.isEmpty { proxy.scrollTo(anchor,anchor:.top) } }
+            }
+            .navigationTitle("\(parent.floor) 楼的回复").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+        }.onChange(of:store.draft?.id) { _,value in if value != nil { dismiss() } }
+        .onChange(of:store.path) { _,_ in dismiss() }
+    }
+    func fetch(_ pn:Int) async {
+        guard !loading else { return }
+        loading = true; problem = ""
+        defer { loading = false }
+        do {
+            let (new,count) = try await store.client.subcomments(story,post:parent.id,sub:pn == 1 ? anchor:"",page:pn)
+            children = pn == 1 ? new : (children+new).unique()
+            total = new.isEmpty ? pn : count; page = pn
+        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+    }
+}

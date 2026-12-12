@@ -1,0 +1,347 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject var store:Store
+    @State private var index = 0
+    var options: [(String,Feed)] {
+        var values:[(String,Feed)] = [("推荐",.recommended)]
+        if store.account != nil && store.prefs.showFollowing { values.append(("关注",.following)) }
+        if store.prefs.showHot { values.append(("热帖",.hot("1"))) }
+        return values
+    }
+    var body: some View {
+        VStack(spacing:0) {
+            HStack {
+                Strip(titles:options.map { $0.0 },index:$index)
+                Button("热榜",systemImage:"flame.fill") { store.path.append(.topics) }
+                    .font(.subheadline.bold()).foregroundStyle(.orange).padding(.trailing,18)
+            }
+            .padding(.bottom,6)
+            let feed = options[min(index,options.count-1)].1
+            FeedView(feed:feed).id(feed)
+        }
+    }
+}
+
+struct ForumView: View {
+    let name:String
+    @EnvironmentObject var store:Store
+    @State private var sort = 0
+    @State private var cid = -1
+    @State private var extra:Feed?
+    @State private var bar:Bar?
+    @State private var categories:[String:Int] = [:]
+    @State private var tabs:[Node] = []
+    @State private var busy = false
+    @State private var term = ""
+    private var feed:Feed { extra ?? .forum(name,sort,cid) }
+    var body: some View {
+        FeedView(feed:feed,header:bar,onBatch:{ batch in
+            if let b = batch.forum {
+                bar = b
+                if !batch.categories.isEmpty { categories = batch.categories }
+                if !batch.tabs.isEmpty { tabs = batch.tabs }
+            }
+        }).id(feed)
+        .navigationTitle(name.barLabel)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement:.topBarTrailing) {
+                Button("吧内搜索",systemImage:"magnifyingglass") { store.path.append(.search(name,"")) }
+                if store.canWrite, let bar {
+                    Button("发帖",systemImage:"square.and.pencil") { store.compose(Draft(fid:bar.id,bar:bar.name)) }
+                }
+                Menu {
+                    Section("排序") {
+                        Button("回复时间",systemImage:"clock") { sort = 0; cid = -1; extra = nil }
+                        Button("发布时间",systemImage:"calendar") { sort = 1; cid = -1; extra = nil }
+                        if store.account != nil {
+                            Button("仅看关注",systemImage:"person.2") { sort = 2; cid = -1; extra = nil }
+                        }
+                        Menu("精品",systemImage:"star") {
+                            Button("全部精品") { sort = -1; cid = 0; extra = nil }
+                            ForEach(categories.keys.sorted(),id:\.self) { key in
+                                if let value = categories[key], value > 0 {
+                                    Button(key) { sort = -1; cid = value; extra = nil }
+                                }
+                            }
+                        }
+                        if let bar {
+                            ForEach(tabs.indices,id:\.self) { i in
+                                let t = tabs[i]
+                                if t["isGeneralTab"].yes {
+                                    Button(t["tabName"].value) {
+                                        extra = .tab(name,bar.id,t["tabName"].value,t["tabId"].int,t["tabType"].int,0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Toggle("双列浏览",isOn:$store.prefs.twoColumns)
+                    if let bar {
+                        Button("贴吧资料与吧规",systemImage:"info.circle") { store.path.append(.forumDetails(bar)) }
+                        if store.canWrite {
+                            Button(bar.liked ? "取消关注" : "关注本吧",systemImage:"person.badge.plus") { action(false) }
+                            Button(bar.signed ? "今天已签到" : "签到",systemImage:"calendar.badge.checkmark") { action(true) }
+                                .disabled(bar.signed)
+                        }
+                    }
+                    Button(store.savedBars.contains(name) ? "取消固定" : "固定到进吧",systemImage:"pin") {
+                        if store.savedBars.contains(name) { store.savedBars.removeAll { $0 == name } }
+                        else { store.savedBars.insert(name,at:0) }
+                    }
+                    if let url = "https://tieba.baidu.com/f?kw=\(name.encoded)".secureURL { ShareLink(item:url) }
+                } label:{ Image(systemName:"ellipsis") }.disabled(busy)
+            }
+        }
+        .onAppear { store.remember(name) }
+    }
+    func action(_ signing:Bool) {
+        guard var current = bar, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if signing {
+                    try await store.client.sign(current,bonus:store.prefs.doubleXP)
+                    current.signed = true
+                    store.alert = "签到成功"
+                } else {
+                    try await store.client.likeBar(current)
+                    current.liked.toggle()
+                }
+                bar = current
+            } catch { store.alert = error.localizedDescription }
+        }
+    }
+}
+
+struct FeedView: View {
+    let feed:Feed
+    var header:Bar?
+    var onBatch:((Batch)->Void)?
+    @EnvironmentObject var store:Store
+    @State private var rows:[Story] = []
+    @State private var cursor = Cursor()
+    @State private var problem = ""
+    @State private var loading = false
+    @State private var started = false
+    @State private var token = UUID()
+    @State private var note = ""
+    @State private var topics:[HotTopic] = []
+    @State private var hotTabs:[Node] = []
+    @State private var hotCode = ""
+    @State private var count = 0
+    @State private var query = ""
+    var isHome: Bool {
+        switch feed { case .recommended,.following,.hot: true; default:false }
+    }
+    var visible:[Story] {
+        let rules = store.prefs.blacklist
+        let read = rules.enabled && rules.hideRead && isHome ? Set(store.visits.map(\.tid)) : []
+        return rows.filter { !rules.hides($0) && !read.contains($0.tid) }
+    }
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing:10) {
+                if let header {
+                    NavigationLink(value:Route.forumDetails(header)) {
+                        VStack(alignment:.leading,spacing:5) {
+                            BarRow(bar:header)
+                            if !header.summary.isEmpty { Text(header.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                            if case .forum(_,let sort,let cid) = feed {
+                                LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
+                            }
+                        }.padding().background(.background,in:RoundedRectangle(cornerRadius:18))
+                    }.buttonStyle(.plain).padding(.horizontal,12)
+                }
+                if case .hot = feed { hotHeader }
+                if !note.isEmpty {
+                    Text(note).font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                }
+                if case .topic(let topic) = feed {
+                    Text(topic.summary).font(.subheadline).foregroundStyle(.secondary).padding(.horizontal)
+                }
+                let stories = visible
+                if !stories.isEmpty {
+                    let dual = store.prefs.twoColumns
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10,alignment:.top),count:dual ? 2 : 1),spacing:10) {
+                        ForEach(stories) { story in StoryCard(story:story,dual:dual) }
+                    }.padding(.horizontal,dual ? 10 : 12)
+                }
+                if loading {
+                    ProgressView(rows.isEmpty ? "正在加载" : "").padding(.vertical,rows.isEmpty ? 60 : 12)
+                } else if !problem.isEmpty {
+                    StatusView(message:problem,compact:!rows.isEmpty,retry:{ Task { await fetch(rows.isEmpty) } })
+                } else if started {
+                    if stories.isEmpty { StatusView(message:rows.isEmpty ? "暂无内容" : "当前内容已被屏蔽规则隐藏",compact:!rows.isEmpty) }
+                    if cursor.hasMore || !cursor.pending.isEmpty {
+                        MoreButton(key:String(count)) { Task { await fetch(false) } }
+                    } else if !stories.isEmpty {
+                        Text("已显示全部").font(.footnote).foregroundStyle(.secondary).padding()
+                    }
+                }
+            }.frame(maxWidth:980).padding(.vertical,10).frame(maxWidth:.infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .refreshable { await fetch(true) }
+        .task(id:store.revision) { if rows.isEmpty || store.revision > 0 { await fetch(true) } }
+    }
+    @ViewBuilder var hotHeader: some View {
+        if !hotTabs.isEmpty {
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(hotTabs.indices,id:\.self) { i in
+                        let tab = hotTabs[i]
+                        let code = tab.text("tabCode","tab_code")
+                        let label = tab.text("tabName","tab_name","name")
+                        if !label.isEmpty {
+                            Button(label) { hotCode = code; Task { await fetch(true) } }
+                                .buttonStyle(.bordered).tint(hotCode == code ? Color.accentColor : .secondary)
+                        }
+                    }
+                }.padding(.horizontal)
+            }.scrollIndicators(.hidden)
+        }
+        if let item = topics.first, !item.name.isEmpty {
+            Button { store.path.append(.topics) } label: {
+                Label(item.name,systemImage:"flame.fill").lineLimit(1).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal)
+            }
+        }
+    }
+    func fetch(_ reset:Bool) async {
+        guard reset || (!loading && (cursor.hasMore || !cursor.pending.isEmpty)) else { return }
+        let id = UUID(); token = id; loading = true; problem = ""
+        defer { if token == id { loading = false } }
+        let start = reset ? Cursor() : cursor
+        do {
+            let response = try await store.client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
+            try Task.checkCancellation()
+            guard token == id else { return }
+            let updated = reset ? response.stories : (rows + response.stories).unique()
+            cursor = response.next
+            if !reset && updated.count == rows.count && cursor.pending.isEmpty { cursor.hasMore = false }
+            rows = updated
+            note = response.note
+            if reset { topics = response.topics; hotTabs = response.tabs }
+            onBatch?(response)
+            started = true
+            count += 1
+        } catch {
+            if token == id && !Task.isCancelled { problem = error.localizedDescription }
+        }
+    }
+}
+
+struct StoryCard: View {
+    let story:Story
+    var dual = false
+    @EnvironmentObject private var store:Store
+    var body: some View {
+        VStack(alignment:.leading,spacing:store.prefs.compact ? 5 : 10) {
+            HStack(spacing:8) {
+                Button { if story.author.id.number > 0 { store.path.append(.profile(story.author.id)) } } label: {
+                    HStack(spacing:8) {
+                        Avatar(portrait:story.author.portrait,size:dual || store.prefs.compact ? 24 : 34)
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(story.author.display).font(.subheadline.weight(.medium)).lineLimit(1)
+                            if !store.prefs.compact && !dual { Text(story.time.relative).font(.caption2).foregroundStyle(.secondary) }
+                        }
+                    }
+                }.buttonStyle(.plain).disabled(story.author.id.number == 0)
+                Spacer(minLength:2)
+                if !dual { barLink }
+            }
+            if dual { barLink }
+            Button { store.open(story) } label: {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack(spacing:6) {
+                        if story.pinned { LabelPill(text:"置顶",color:.orange) }
+                        if story.good { LabelPill(text:"精华",color:.pink) }
+                        if story.ballot != nil { LabelPill(text:"投票",color:.indigo) }
+                    }
+                    Text(story.title).font(.system(size:(dual ? 16 : 18) * store.prefs.fontScale,weight:.semibold))
+                        .lineLimit(dual ? 3 : 4).multilineTextAlignment(.leading).foregroundStyle(.primary)
+                    if !story.detail.isEmpty && !store.prefs.compact {
+                        Text(story.detail).font(.system(size:15 * store.prefs.fontScale))
+                            .foregroundStyle(.secondary).lineLimit(dual ? 2 : 3).multilineTextAlignment(.leading)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if store.prefs.showPictures && !store.prefs.compact {
+                if let url = story.video.secureURL {
+                    PlayerView(url:url)
+                } else if !story.pictures.isEmpty {
+                    PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails)
+                }
+            }
+            Button { store.open(story) } label: {
+                HStack(spacing:dual ? 10 : 22) {
+                    if !dual && story.views > 0 { Label(story.views.brief,systemImage:"eye") }
+                    Label(story.replies.brief,systemImage:"bubble.left")
+                    Label(story.likes.brief,systemImage:story.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    Spacer(minLength:0)
+                    if !dual { Image(systemName:"chevron.right").font(.caption2) }
+                }.foregroundStyle(.secondary).font(.caption).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        .padding(dual ? 11 : 15)
+        .background(.background,in:RoundedRectangle(cornerRadius:18))
+        .contextMenu {
+            Button("打开帖子",systemImage:"arrow.up.right") { store.open(story) }
+            if let link = story.link.secureURL { ShareLink(item:link) }
+            Button("复制标题",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.title }
+            if !story.author.id.isEmpty {
+                Button("屏蔽作者",systemImage:"person.slash") { store.prefs.blacklist.members[story.author.id] = story.author.display }
+            }
+            if !story.bar.isEmpty {
+                Button("屏蔽这个吧",systemImage:"eye.slash") {
+                    if !store.prefs.blacklist.bars.contains(story.bar) { store.prefs.blacklist.bars.append(story.bar) }
+                }
+            }
+        }
+    }
+    @ViewBuilder var barLink: some View {
+        if !story.bar.isEmpty {
+            Button { store.path.append(.bar(story.bar)) } label: {
+                Text(story.bar.barLabel).font(.caption.weight(.medium)).lineLimit(1)
+                    .padding(.horizontal,9).padding(.vertical,5).background(.tint.opacity(0.1),in:Capsule())
+            }.buttonStyle(.borderless)
+        }
+    }
+}
+
+struct TopicsView: View {
+    @EnvironmentObject var store:Store
+    @State private var topics:[HotTopic] = []
+    @State private var errorText = ""
+    var body: some View {
+        List {
+            ForEach(Array(topics.enumerated()),id:\.offset) { i,item in
+                NavigationLink(value:Route.list(.topic(item),item.name)) {
+                    HStack(spacing:12) {
+                        Text(String(i+1)).font(.title3.bold().monospacedDigit()).foregroundStyle(i<3 ? Color.orange : .secondary).frame(width:29)
+                        VStack(alignment:.leading,spacing:5) {
+                            Text(item.name).font(.headline)
+                            Text("\(item.count.brief) 讨论").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if store.prefs.showPictures && !item.cover.isEmpty {
+                            RemoteImage(url:item.cover.secureURL,size:200).frame(width:60,height:52).clipShape(.rect(cornerRadius:10))
+                        }
+                    }.padding(.vertical,4)
+                }
+            }
+        }.listStyle(.plain).navigationTitle("贴吧热榜")
+        .overlay {
+            if topics.isEmpty {
+                if errorText.isEmpty { ProgressView() } else { StatusView(message:errorText,retry:{ Task { await load() } }) }
+            }
+        }
+        .task { if topics.isEmpty { await load() } }.refreshable { await load() }
+    }
+    func load() async {
+        do { errorText = ""; topics = try await store.client.topics(); if topics.isEmpty { errorText = "暂无话题" } }
+        catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+    }
+}

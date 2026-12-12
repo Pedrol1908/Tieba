@@ -36,3 +36,38 @@ jobs:
         run: |
           xcrun swiftc -swift-version 5 iOS/{Wire,Transport,Models,Repository}.swift Tools/GuestCheck.swift -o build/probe
           build/probe
+
+      - name: Build and inspect arm64 IPA
+        run: bash Tools/device.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Tieba-iOS
+          path: |
+            build/Tieba-unsigned.ipa
+            build/SHA256SUMS
+          if-no-files-found: error
+  simulator:
+    if: inputs.simulator || contains(github.event.head_commit.message, '[sim]')
+    runs-on: xcode-27
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build for Simulator
+        run: |
+          xcodebuild -quiet -project Tieba.xcodeproj -scheme Tieba -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Test launch
+        run: bash Tools/simulator.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Tieba-iPhone
+          path: |
+            build/*.png
+            build/launch.txt
+            build/devices.json
+            build/process.txt
+          if-no-files-found: warn

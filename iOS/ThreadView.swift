@@ -1,0 +1,254 @@
+import SwiftUI
+
+struct ThreadView:View {
+    let tid:String
+    let initialPID:String
+    @EnvironmentObject var store:Store
+    @Environment(\.dismiss) var dismiss
+    @State private var story:Story?
+    @State private var posts:[Comment] = []
+    @State private var page = 1, firstPage = 1, total = 1, order = 0
+    @State private var more = false, authorOnly = false, loading = false, started = false
+    @State private var issue = "", notice = "", target = "", active = "", jumpText = ""
+    @State private var jump = false, jumpPage = false, mutatingStory = false, delete = false
+    @State private var selection:Comment?
+    @State private var subAnchor = ""
+    @State private var requestID = UUID()
+    @State private var reload = 0
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:0) {
+                    if let story {
+                        header(story).id("top")
+                        if firstPage > 1 {
+                            Button("加载上一页") { Task { await fetch(firstPage-1,prepend:true) } }
+                                .disabled(loading).frame(maxWidth:.infinity).padding(10)
+                        }
+                        ForEach(posts) { post in
+                            if !store.prefs.blacklist.blocks(post.text,post.author) {
+                                CommentView(post:post,story:story,highlight:post.id == target,open:{ show(post) },refresh:{ reload += 1 })
+                                    .id(post.id)
+                                    .onAppear { if !loading && post.floor > 0 { active = post.id } }
+                                Divider().padding(.leading,16)
+                            }
+                        }
+                    }
+                    if loading {
+                        ProgressView().padding(35).frame(maxWidth:.infinity)
+                    } else if !issue.isEmpty {
+                        StatusView(message:issue,compact:story != nil,retry:{ Task { await fetch(story == nil ? 1 : page+1,append:story != nil) } })
+                    } else if more {
+                        MoreButton(key:"\(page)-\(posts.count)") { Task { await fetch(page+1,append:true) } }
+                    } else if story != nil {
+                        Text("已到最后一页").font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding()
+                    }
+                }.frame(maxWidth:840).frame(maxWidth:.infinity)
+            }
+            .refreshable { await fetch(1) }
+            .onChange(of:target) { _,pid in
+                if !pid.isEmpty {
+                    Task { @MainActor in
+                        try? await Task.sleep(for:.milliseconds(150))
+                        reader.scrollTo(pid,anchor:.top)
+                    }
+                }
+            }
+            .onChange(of:order) { _,_ in Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
+            .onChange(of:authorOnly) { _,_ in Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
+            .alert(jumpPage ? "跳转页码" : "跳转楼层",isPresented:$jump) {
+                TextField(jumpPage ? "1 到 \(total)" : "输入楼层",text:$jumpText).keyboardType(.numberPad)
+                Button("取消",role:.cancel) {}
+                Button("跳转") {
+                    let number = jumpText.number
+                    guard number > 0 && number <= 10_000_000 else { store.alert = "请输入有效数字"; return }
+                    if jumpPage { Task { await fetch(min(number,total)); reader.scrollTo("top",anchor:.top) } }
+                    else if let post = posts.first(where:{ $0.floor == number }) { target = post.id; reader.scrollTo(post.id,anchor:.top) }
+                    else { Task { await fetch((number-1)/15+1,floor:number) } }
+                }
+            }
+        }
+        .safeAreaInset(edge:.bottom) { if let story { controls(story) } }
+        .navigationTitle(story?.bar.barLabel.or("帖子详情") ?? "帖子详情").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement:.topBarTrailing) { options } }
+        .task(id:"\(store.revision)-\(reload)") {
+            if !started {
+                started = true; order = store.prefs.descending ? 1:0; authorOnly = store.prefs.lz
+                await fetch(1,pid:initialPID)
+            } else { await fetch(page,pid:active) }
+        }
+        .onDisappear { if let story { store.record(story,pid:active.or(target)) } }
+        .sheet(item:$selection) { post in
+            if let story {
+                SubPostsView(story:story,parent:post,anchor:subAnchor)
+            }
+        }
+        .confirmationDialog("确定删除整个主题？此操作不可撤销。",isPresented:$delete,titleVisibility:.visible) {
+            Button("删除主题",role:.destructive) {
+                guard let story else { return }
+                Task {
+                    do { try await store.client.remove(story,post:nil); store.revision += 1; dismiss() }
+                    catch { store.alert = error.localizedDescription }
+                }
+            }
+        }
+    }
+    @ViewBuilder func header(_ s:Story) -> some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(s.title).font(.system(size:23*store.prefs.fontScale,weight:.bold)).textSelection(.enabled)
+            HStack {
+                if !s.bar.isEmpty { Button(s.bar.barLabel) { store.path.append(.bar(s.bar)) } }
+                Spacer()
+                Text("\(s.replies.brief) 回复").foregroundStyle(.secondary)
+                if authorOnly { LabelPill(text:"只看楼主") }
+            }.font(.subheadline)
+            if let ballot = s.ballot { PollView(story:s,ballot:ballot) { reload += 1 } }
+            if let url = s.video.secureURL { PlayerView(url:url) }
+            if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+        }.padding().frame(maxWidth:.infinity,alignment:.leading)
+        Divider().frame(height:6).background(Color(.systemGroupedBackground))
+    }
+    var options:some View {
+        Menu {
+            Toggle("只看楼主",isOn:$authorOnly)
+            Picker("排序",selection:$order) {
+                Text("正序").tag(0); Text("倒序").tag(1); Text("热门").tag(2)
+            }
+            Button("跳转楼层",systemImage:"number") { jumpPage = false; jumpText = ""; jump = true }
+            Button("跳转页码",systemImage:"book.pages") { jumpPage = true; jumpText = ""; jump = true }
+            if let story {
+                Button("复制链接",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.link }
+                if let link = story.link.secureURL { Link("在浏览器打开",destination:link) }
+                if store.canWrite && story.author.id == store.selected {
+                    Button("删除主题",systemImage:"trash",role:.destructive) { delete = true }
+                }
+            }
+        } label: { Image(systemName:"ellipsis") }
+    }
+    func controls(_ current:Story) -> some View {
+        HStack(spacing:18) {
+            if store.canWrite {
+                Button {
+                    store.compose(Draft(fid:current.fid,bar:current.bar,tid:tid))
+                } label: {
+                    Label("写回复",systemImage:"square.and.pencil").frame(maxWidth:.infinity,alignment:.leading)
+                }.buttonStyle(.bordered)
+                Button {
+                    change(current,bookmark:false)
+                } label: { Label(current.likes.brief,systemImage:current.liked ? "hand.thumbsup.fill":"hand.thumbsup") }
+                    .disabled(mutatingStory)
+                Button(current.collected ? "取消收藏":"收藏",systemImage:current.collected ? "star.fill":"star") {
+                    change(current,bookmark:true)
+                }.labelStyle(.iconOnly).disabled(mutatingStory)
+            } else {
+                Button { authorOnly.toggle() } label: {
+                    Label(authorOnly ? "查看全部":"只看楼主",systemImage:authorOnly ? "person.2":"person")
+                }.buttonStyle(.bordered)
+                Spacer()
+                Label(current.likes.brief,systemImage:"hand.thumbsup").font(.subheadline).foregroundStyle(.secondary)
+            }
+            Button("\(page)/\(total)") { jumpPage = true; jumpText = ""; jump = true }.font(.footnote.monospacedDigit())
+            if let url = current.link.secureURL { ShareLink(item:url).labelStyle(.iconOnly) }
+        }.padding(.horizontal,18).padding(.vertical,10).background(.bar)
+    }
+    func change(_ current:Story,bookmark:Bool) {
+        guard !mutatingStory else { return }
+        mutatingStory = true
+        Task {
+            defer { mutatingStory = false }
+            do {
+                if bookmark { try await store.client.bookmark(current); story?.collected.toggle() }
+                else {
+                    try await store.client.agree(current,undo:current.liked)
+                    story?.liked.toggle()
+                    story?.likes = max(0,current.likes + (current.liked ? -1:1))
+                }
+            } catch { store.alert = error.localizedDescription }
+        }
+    }
+    func show(_ post:Comment,sub:String = "") { subAnchor = sub; selection = post }
+    func fetch(_ pn:Int,pid:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false) async {
+        if loading && (append || prepend) { return }
+        let token = UUID()
+        requestID = token; loading = true; issue = ""
+        defer { if token == requestID { loading = false } }
+        do {
+            let response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,floor:floor)
+            try Task.checkCancellation()
+            guard token == requestID else { return }
+            if prepend {
+                posts = (response.comments+posts).unique()
+                firstPage = response.page
+                return
+            }
+            let oldCount = posts.count
+            if append { posts = (posts+response.comments).unique() }
+            else {
+                posts = response.comments
+                firstPage = response.page
+                story = response.story
+                active = ""; target = ""
+            }
+            page = response.page
+            total = response.total
+            more = response.more && (!append || posts.count > oldCount)
+            notice = response.notice
+            if !pid.isEmpty || floor > 0 {
+                if let focus = posts.first(where:{ $0.id == pid || (floor > 0 && $0.floor == floor) }) {
+                    target = focus.id; active = focus.id
+                } else if let parent = posts.first(where:{ $0.children.contains(where: { $0.id == pid }) }) {
+                    target = parent.id; active = parent.id; show(parent,sub:pid)
+                } else { notice = "已载入附近的楼层，目标回复可能不可见。" }
+            }
+            if !append { store.record(response.story,pid:active) }
+        } catch { if !Task.isCancelled && token == requestID { issue = error.localizedDescription } }
+    }
+}
+
+struct PollView:View {
+    var story:Story
+    var ballot:Ballot
+    var update:()->Void
+    @EnvironmentObject var store:Store
+    @State private var checked = Set<String>()
+    @State private var busy = false
+    var open:Bool { !ballot.voted && (ballot.deadline == 0 || ballot.deadline.date > Date()) && store.canWrite }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(ballot.title).font(.headline)
+            ForEach(ballot.options) { option in
+                Button {
+                    if checked.contains(option.id) { checked.remove(option.id) }
+                    else if !ballot.multi { checked = [option.id] }
+                    else if ballot.limit <= 0 || checked.count < ballot.limit { checked.insert(option.id) }
+                } label: {
+                    VStack(spacing:5) {
+                        HStack {
+                            if open { Image(systemName:checked.contains(option.id) ? "checkmark.circle.fill":"circle") }
+                            if let url = option.picture.secureURL {
+                                RemoteImage(url:url,size:180).frame(width:42,height:42).clipShape(.rect(cornerRadius:8))
+                            }
+                            Text(option.text).multilineTextAlignment(.leading)
+                            Spacer(); Text("\(option.votes) 票").font(.caption)
+                        }
+                        ProgressView(value:Double(max(0,option.votes)),total:Double(max(1,ballot.total,option.votes)))
+                    }
+                }.buttonStyle(.plain).disabled(!open)
+            }
+            HStack {
+                Text("\(ballot.total) 人参与 · \(ballot.multi ? "多选":"单选")").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                if open {
+                    Button("投票") {
+                        busy = true
+                        Task {
+                            defer { busy = false }
+                            do { try await store.client.vote(story,ids:checked.sorted()); update() }
+                            catch { store.alert = error.localizedDescription }
+                        }
+                    }.buttonStyle(.borderedProminent).disabled(checked.isEmpty || busy)
+                }
+            }
+        }.padding().background(Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:14))
+    }
+}

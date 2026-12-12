@@ -1,0 +1,318 @@
+import SwiftUI
+import AVKit
+import Photos
+import ImageIO
+
+struct DisplayMenu: View {
+    @EnvironmentObject private var store: Store
+    var body: some View {
+        Menu {
+            Picker("排版",selection:$store.prefs.twoColumns) {
+                Label("单列",systemImage:"rectangle.grid.1x2").tag(false)
+                Label("双列",systemImage:"square.grid.2x2").tag(true)
+            }
+            Toggle("紧凑模式",isOn:$store.prefs.compact)
+            Toggle("显示图片",isOn:$store.prefs.showPictures)
+            Divider()
+            Button("浏览历史",systemImage:"clock") { store.path.append(.history) }
+            Button("屏蔽管理",systemImage:"eye.slash") { store.path.append(.filters) }
+            Button("设置",systemImage:"gearshape") { store.path.append(.settings) }
+        } label: { Image(systemName:"ellipsis") }.accessibilityLabel("显示与设置")
+    }
+}
+
+struct StatusView: View {
+    let message: String
+    var compact = false
+    var retry: (() -> Void)?
+    var body: some View {
+        VStack(spacing:12) {
+            Image(systemName:retry == nil ? "tray" : "exclamationmark.icloud")
+                .font(compact ? .title3 : .largeTitle).foregroundStyle(.secondary)
+            Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let retry { Button("重新加载",action:retry).buttonStyle(.bordered) }
+        }.frame(maxWidth:.infinity).padding(.vertical,compact ? 12 : 48).padding(.horizontal)
+    }
+}
+
+struct MoreButton: View {
+    @EnvironmentObject var store: Store
+    let key: String
+    let load: () -> Void
+    var body: some View {
+        Button("加载更多",action:load).frame(maxWidth:.infinity).padding()
+            .onAppear { if store.prefs.autoLoad { load() } }.id(key)
+    }
+}
+
+struct LabelPill: View {
+    var text:String
+    var color:Color = .accentColor
+    var body: some View {
+        Text(text).font(.caption2.bold()).foregroundStyle(color).padding(.horizontal,6).padding(.vertical,3)
+            .background(color.opacity(0.11),in:.capsule)
+    }
+}
+
+struct Strip: View {
+    var titles:[String]
+    @Binding var index:Int
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing:18) {
+                ForEach(titles.indices,id:\.self) { i in
+                    Button {
+                        withAnimation(.snappy) { index = i }
+                    } label: {
+                        VStack(spacing:6) {
+                            Text(titles[i]).font(.headline).foregroundStyle(index == i ? Color.primary : .secondary)
+                            Capsule().fill(index == i ? Color.accentColor : .clear).frame(width:22,height:3)
+                        }.padding(.top,9)
+                    }.accessibilityAddTraits(index == i ? .isSelected : [])
+                }
+            }.padding(.horizontal,18)
+        }.scrollIndicators(.hidden)
+    }
+}
+
+enum Pictures {
+    static let thumbnails = NSCache<NSString,UIImage>()
+    static func data(_ url:URL) async throws -> Data {
+        var request = URLRequest(url:url,cachePolicy:.returnCacheDataElseLoad,timeoutInterval:18)
+        if url.host?.hasSuffix(".baidu.com") == true { request.setValue("https://tieba.baidu.com/",forHTTPHeaderField:"Referer") }
+        request.httpShouldHandleCookies = false
+        let (bytes,response) = try await URLSession.shared.data(for:request)
+        guard let status = response as? HTTPURLResponse,(200..<300).contains(status.statusCode),
+              bytes.count <= 64 * 1024 * 1024 else { throw Failure("图片下载失败") }
+        return bytes
+    }
+    static func image(_ url:URL, size:Int) async throws -> UIImage {
+        let key = "\(url)|\(size)" as NSString
+        if let cached = thumbnails.object(forKey:key) { return cached }
+        let bytes = try await data(url)
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(bytes as CFData,nil) else { throw Failure("无法读取图片") }
+        let opts: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceThumbnailMaxPixelSize:size,
+                                    kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source,0,opts as CFDictionary) else { throw Failure("无法解码图片") }
+        let result = UIImage(cgImage:cg)
+        if size <= 1200 {
+            thumbnails.totalCostLimit = 48 * 1024 * 1024
+            thumbnails.setObject(result,forKey:key,cost:cg.bytesPerRow*cg.height)
+        }
+        return result
+    }
+    static func save(_ url:URL) async throws {
+        let bytes = try await data(url)
+        let status = await PHPhotoLibrary.requestAuthorization(for:.addOnly)
+        guard status == .authorized || status == .limited else { throw Failure("请在系统设置中允许添加到相册") }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with:.photo,data:bytes,options:nil)
+        }
+    }
+}
+
+struct RemoteImage: View {
+    var url:URL?
+    var size = 640
+    var icon = "photo"
+    @State private var loaded:UIImage?
+    @State private var failed = false
+    var body: some View {
+        Color(.tertiarySystemFill).overlay {
+            if let loaded { Image(uiImage:loaded).resizable().scaledToFill() }
+            else if failed || url == nil || icon != "photo" { Image(systemName:icon).foregroundStyle(.secondary) }
+            else { ProgressView().controlSize(.small) }
+        }.clipped().task(id:url) {
+            loaded = nil; failed = false
+            guard let url else { return }
+            do {
+                let image = try await Pictures.image(url,size:size)
+                try Task.checkCancellation()
+                loaded = image
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+struct Avatar: View {
+    var portrait:String
+    var size:CGFloat = 36
+    var body: some View {
+        RemoteImage(url:portrait.portraitURL,size:200,icon:"person.fill")
+            .frame(width:size,height:size).clipShape(Circle())
+    }
+}
+
+struct GallerySelection: Identifiable {
+    let id = UUID()
+    var links:[String]
+    var index:Int
+}
+struct PhotoGrid: View {
+    var links:[String]
+    var maximum = 3
+    @State private var selection:GallerySelection?
+    var body: some View {
+        let n = min(links.count,maximum)
+        if n > 0 {
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:min(n,3)),spacing:4) {
+                ForEach(0..<n,id:\.self) { i in
+                    Button { selection = GallerySelection(links:links,index:i) } label: {
+                        RemoteImage(url:links[i].secureURL,size:n == 1 ? 1050 : 512)
+                            .aspectRatio(n == 1 ? 1.8 : 1,contentMode:.fit)
+                            .overlay(alignment:.bottomTrailing) {
+                                if i == n-1 && links.count > n {
+                                    Text("+\(links.count-n)").font(.caption.bold()).foregroundStyle(.white)
+                                        .padding(6).background(.black.opacity(0.55),in:Capsule()).padding(7)
+                                }
+                            }
+                    }.buttonStyle(.plain).accessibilityLabel("图片 \(i+1)，共 \(links.count) 张")
+                }
+            }.clipShape(RoundedRectangle(cornerRadius:13))
+            .fullScreenCover(item:$selection) { selection in GalleryView(selection:selection) }
+        }
+    }
+}
+
+private struct ZoomImage: UIViewRepresentable {
+    let image:UIImage
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        let photo = UIImageView()
+        func viewForZooming(in scrollView:UIScrollView) -> UIView? { photo }
+        @objc func doubleTap(_ gesture:UITapGestureRecognizer) {
+            guard let scroll = gesture.view as? UIScrollView else { return }
+            if scroll.zoomScale > 1 { scroll.setZoomScale(1,animated:true); return }
+            let pt = gesture.location(in:photo), w = scroll.bounds.width/3, h = scroll.bounds.height/3
+            scroll.zoom(to:CGRect(x:pt.x-w/2,y:pt.y-h/2,width:w,height:h),animated:true)
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context:Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.minimumZoomScale = 1; scroll.maximumZoomScale = 6
+        scroll.delegate = context.coordinator
+        let photo = context.coordinator.photo
+        photo.image = image; photo.contentMode = .scaleAspectFit
+        photo.frame = scroll.bounds; photo.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        scroll.addSubview(photo)
+        let tap = UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.doubleTap(_:)))
+        tap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(tap)
+        return scroll
+    }
+    func updateUIView(_ view:UIScrollView,context:Context) { context.coordinator.photo.image = image }
+}
+private struct FullPhoto: View {
+    var url:URL
+    @State private var image:UIImage?
+    @State private var problem = ""
+    @State private var reload = 0
+    var body: some View {
+        Group {
+            if let image { ZoomImage(image:image) }
+            else if !problem.isEmpty { StatusView(message:problem,retry:{ reload += 1 }) }
+            else { ProgressView() }
+        }.task(id:reload) {
+            do { problem = ""; image = try await Pictures.image(url,size:5000) }
+            catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+}
+struct GalleryView: View {
+    @Environment(\.dismiss) private var dismiss
+    let links:[String]
+    @State private var index:Int
+    @State private var result = ""
+    @State private var saving = false
+    init(selection:GallerySelection) { links = selection.links; _index = State(initialValue:selection.index) }
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection:$index) {
+                ForEach(links.indices,id:\.self) { i in
+                    if let url = links[i].secureURL {
+                        FullPhoto(url:url).tag(i).onLongPressGesture { save(url) }
+                    }
+                }
+            }.tabViewStyle(.page(indexDisplayMode:.never))
+        }.safeAreaInset(edge:.top) {
+            HStack {
+                Button("关闭",systemImage:"xmark") { dismiss() }.labelStyle(.iconOnly)
+                Spacer()
+                Text("\(index+1) / \(links.count)").monospacedDigit()
+                Spacer()
+                if let url = links[index].secureURL {
+                    ShareLink(item:url).labelStyle(.iconOnly)
+                    Button("保存图片",systemImage:"square.and.arrow.down") { save(url) }
+                        .labelStyle(.iconOnly).disabled(saving)
+                }
+            }.padding().foregroundStyle(.white)
+        }.preferredColorScheme(.dark)
+        .alert(result,isPresented:Binding(get:{ !result.isEmpty },set:{ if !$0 { result = "" } })) { Button("好",role:.cancel) {} }
+    }
+    func save(_ url:URL) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await Pictures.save(url); result = "已保存到相册" }
+            catch { result = error.localizedDescription }
+        }
+    }
+}
+
+struct PlayerView: View {
+    var url:URL
+    var audio = false
+    @State private var player:AVPlayer?
+    var body: some View {
+        Group {
+            if let player {
+                VideoPlayer(player:player).onDisappear { player.pause() }
+            } else {
+                Button {
+                    let p = AVPlayer(url:url)
+                    player = p
+                    p.play()
+                } label: {
+                    Label(audio ? "播放语音" : "播放视频",systemImage:audio ? "waveform" : "play.circle.fill")
+                        .font(.headline).foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .background(.black.opacity(0.77))
+                }.buttonStyle(.plain)
+            }
+        }.frame(height:audio ? 72 : 224).clipShape(RoundedRectangle(cornerRadius:13))
+    }
+}
+
+struct BarRow: View {
+    var bar:Bar
+    var body: some View {
+        HStack(spacing:12) {
+            RemoteImage(url:bar.avatar.secureURL,size:180,icon:"number")
+                .frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:14))
+            VStack(alignment:.leading,spacing:4) {
+                HStack {
+                    Text(bar.name.barLabel).font(.headline).lineLimit(1)
+                    if bar.level > 0 { LabelPill(text:"Lv.\(bar.level)") }
+                }
+                if bar.members > 0 {
+                    Text("关注 \(bar.members.brief)  ·  帖子 \(bar.posts.brief)").font(.caption).foregroundStyle(.secondary)
+                } else if !bar.summary.isEmpty { Text(bar.summary).lineLimit(1).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            if bar.signed { Image(systemName:"checkmark.circle.fill").foregroundStyle(.green) }
+        }.padding(.vertical,3).contentShape(Rectangle())
+    }
+}
+struct MemberRow: View {
+    var user:Member
+    var body: some View {
+        HStack(spacing:12) {
+            Avatar(portrait:user.portrait,size:44)
+            VStack(alignment:.leading,spacing:4) {
+                Text(user.display).font(.headline)
+                Text(user.intro.or(user.badge).or("UID \(user.id)")).foregroundStyle(.secondary).font(.caption).lineLimit(2)
+            }
+        }.padding(.vertical,3)
+    }
+}
