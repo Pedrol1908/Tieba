@@ -68,8 +68,8 @@ struct ThreadView:View {
                     }
                 }
             }
-            .onChange(of:order) { _,_ in Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
-            .onChange(of:authorOnly) { _,_ in Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
+            .onChange(of:order) { _,_ in guard story != nil else { return }; Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
+            .onChange(of:authorOnly) { _,_ in guard story != nil else { return }; Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
             .alert(jumpPage ? "跳转页码" : "跳转楼层",isPresented:$jump) {
                 TextField(jumpPage ? "1 到 \(total)" : "输入楼层",text:$jumpText).keyboardType(.numberPad)
                 Button("取消",role:.cancel) {}

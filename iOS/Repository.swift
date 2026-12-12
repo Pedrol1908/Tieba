@@ -170,7 +170,7 @@ extension Client {
         let current = max(1,meta["current_page"].int)
         let total = max(current,meta.text("new_total_page","total_page").number)
         return ThreadResult(story:story,comments:posts.unique(),page:current,total:total,
-                            more:meta["has_more"].yes || current < total,notice:data["partial_visible_toast"].value)
+                            more:meta["has_more"].yes || current < total,notice:posts.isEmpty ? data["partial_visible_toast"].value : "")
     }
 
     func subcomments(_ story: Story, post: String, sub: String, page: Int) async throws -> ([Comment],Int) {
