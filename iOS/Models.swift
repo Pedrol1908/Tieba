@@ -236,3 +236,15 @@ struct FilterRules: Codable, Equatable {
         (enabled && hidePinned && s.pinned) || blocks(s.title + "\n" + s.detail, s.author, forum:s.bar)
     }
 }
+
+struct Visit: Identifiable, Codable, Equatable {
+    var tid, title, bar, pid: String
+    var at = Date()
+    var id: String { tid }
+}
+struct Draft: Identifiable, Codable, Equatable {
+    var uid = "", fid = "", bar = "", tid = "", pid = "", sub = "", authorID = "", target = ""
+    var title = "", text = "", hidden = false
+    var id: String { [uid,bar,tid,pid,sub].joined(separator:"/") }
+    var label: String { tid.isEmpty ? "发布主题" : (target.isEmpty ? "回复帖子" : "回复 \(target)") }
+}
