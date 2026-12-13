@@ -208,6 +208,45 @@ struct Bar: Identifiable, Hashable {
         liked = n["is_like"].yes || n["has_concerned"].yes
         signed = n["is_sign"].yes || n["sign_in_info"]["is_sign_in"].yes
     }
+    static func followed(_ bars:[Bar],sort:Int,filter:String) -> [Bar] {
+        let query = filter.clean
+        return bars.filter { query.isEmpty || $0.name.barLabel.localizedCaseInsensitiveContains(query) }.sorted { a,b in
+            // HomePage.kt uses the numeric forum ID for “最新”, not the time of the last post.
+            switch sort {
+            case 1 where a.id.number != b.id.number: return a.id.number > b.id.number
+            case 2 where a.level != b.level: return a.level > b.level
+            case 0 where a.heat != b.heat: return a.heat > b.heat
+            default:
+                if a.name != b.name { return a.name.utf16.lexicographicallyPrecedes(b.name.utf16) }
+                return a.id.number < b.id.number
+            }
+        }
+    }
+}
+
+enum SignPlan {
+    static func eligible(_ bars:[Bar],limits:Node) -> [String] {
+        guard let level = Int(limits["level"].value),level >= 0,limits["msign_step_num"].int > 0 else { return [] }
+        return bars.filter { !$0.signed && $0.id.number > 0 && $0.level >= level }
+            .unique().prefix(limits["msign_step_num"].int).map(\.id)
+    }
+    static func confirmed(_ result:Node,requested:[String]) throws -> Set<String> {
+        guard !result["is_timeout"].yes,!result["info"].list.isEmpty else {
+            throw Failure(result.text("timeout_notice","sign_notice").or("批量签到结果不确定，请刷新后核对"))
+        }
+        let expected = Set(requested)
+        var reported = Set<String>(), signed = Set<String>()
+        for row in result["info"].list {
+            let id = row["forum_id"].value
+            guard expected.contains(id) else { continue }
+            guard reported.insert(id).inserted,["0","1","true","false"].contains(row["signed"].value) else {
+                throw Failure("批量签到状态不明确，请刷新确认")
+            }
+            if row["signed"].yes { signed.insert(id) }
+        }
+        guard reported == expected else { throw Failure("部分贴吧未返回结果，请刷新确认") }
+        return signed
+    }
 }
 
 struct HotTopic: Hashable, Identifiable {
@@ -463,6 +502,10 @@ extension Array where Element: Identifiable {
     }
 }
 
+enum FilterDisplay:Equatable {
+    case visible, placeholder, hidden
+}
+
 struct FilterRules: Codable, Equatable {
     var keywords = [String]()
     var patterns:[String]?
@@ -480,6 +523,7 @@ struct FilterRules: Codable, Equatable {
     var bars = [String]()
     var hidePinned = false
     var hideRead = false
+    var hideBlockedContent:Bool?
     var enabled = true
     func blocks(_ text: String, _ author: Member, forum: String = "") -> Bool {
         guard enabled else { return false }
@@ -500,6 +544,19 @@ struct FilterRules: Codable, Equatable {
     }
     func hides(_ s: Story) -> Bool {
         (enabled && hidePinned && s.pinned) || blocks(s.title + "\n" + s.detail, s.author, forum:s.bar)
+    }
+    func display(_ story:Story) -> FilterDisplay {
+        guard enabled else { return .visible }
+        if hidePinned && story.pinned { return .hidden }
+        guard hides(story) else { return .visible }
+        return hideBlockedContent == true ? .hidden : .placeholder
+    }
+    func display(_ post:Comment,nested:Bool = false,immersive:Bool = false,revealed:Bool = false) -> FilterDisplay {
+        guard enabled else { return .visible }
+        let byAuthor = hidesAuthor(post.author)
+        guard byAuthor || ((nested || post.floor > 1) && matches(post.text)) else { return .visible }
+        if immersive || hideBlockedContent == true { return .hidden }
+        return !byAuthor && revealed ? .visible : .placeholder
     }
 }
 
@@ -526,4 +583,12 @@ struct Draft: Identifiable, Codable, Equatable {
     var title = "", text = "", hidden = false
     var id: String { [uid,bar,tid,pid,sub].joined(separator:"/") }
     var label: String { tid.isEmpty ? "发布主题" : (target.isEmpty ? "回复帖子" : "回复 \(target)") }
+    func destination(afterPublishing newID:String) -> EntryPoint? {
+        guard newID.number > 0 else { return nil }
+        if tid.isEmpty { return .thread(newID,"","") }
+        guard tid.number > 0 else { return nil }
+        if pid.isEmpty { return .thread(tid,newID,"") }
+        guard pid.number > 0 else { return nil }
+        return .thread(tid,pid,newID)
+    }
 }

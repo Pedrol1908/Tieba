@@ -18,17 +18,11 @@ extension Client {
     func groupSign(_ bars:[Bar]) async throws -> Set<String> {
         try Access.check(false,safe:safe,account:account)
         let limits = try await form("/c/f/forum/getforumlist")
-        guard let level = Int(limits["level"].value), limits["msign_step_num"].int > 0 else { return [] }
-        let ids = bars.filter { !$0.signed && $0.level >= level }.prefix(limits["msign_step_num"].int).map(\.id)
+        try Task.checkCancellation()
+        let ids = SignPlan.eligible(bars,limits:limits)
         guard !ids.isEmpty else { return [] }
         let result = try await form("/c/c/forum/msign",["forum_ids":ids.joined(separator:","),"authsid":"null","user_id":account?.id ?? ""])
-        guard !result["is_timeout"].yes, !result["info"].list.isEmpty else {
-            throw Failure(result.text("timeout_notice","sign_notice").or("批量签到结果不确定，请刷新后核对"))
-        }
-        let status = result["info"].list
-        let reported = Set(status.map { $0["forum_id"].value })
-        guard Set(ids).isSubset(of:reported) else { throw Failure("部分贴吧未返回结果，请刷新确认") }
-        return Set(status.filter { $0["signed"].yes }.map { $0["forum_id"].value })
+        return try SignPlan.confirmed(result,requested:ids)
     }
 }
 
@@ -85,8 +79,9 @@ extension Store {
             guard selected == owner, autoEnabled else { return }
             var failures = 0
             for (index,bar) in list.filter({ !signed.contains($0.id) }).enumerated() {
-                if index > 0 { try await Task.sleep(for:.seconds(prefs.signDelay)) }
+                if index > 0 { try await Task.sleep(for:.seconds(prefs.nextSignDelay)) }
                 guard !Task.isCancelled, selected == owner, autoEnabled, !manualSigning else { return }
+                guard !prefs.excluded.contains(bar.id) else { continue }
                 do { try await client.sign(bar,bonus:prefs.doubleXP); signed.insert(bar.id) }
                 catch { failures += 1; if prefs.failStop { break } }
                 guard selected == owner, autoEnabled else { return }

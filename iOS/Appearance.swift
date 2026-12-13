@@ -1,5 +1,4 @@
 import SwiftUI
-import PhotosUI
 import SafariServices
 import ImageIO
 import CoreImage
@@ -61,7 +60,6 @@ struct ReadingBackground:View {
 
 struct ThemeView:View {
     @EnvironmentObject var store:Store
-    @State private var item:PhotosPickerItem?
     @State private var issue = ""
     @State private var busy = false
     private var options:Binding<ThemeOptions> {
@@ -89,13 +87,17 @@ struct ThemeView:View {
                         } else { issue = "无法从图片取色" }
                     }
                 }
-                NavigationLink("查看主题色阶",value:Route.palette)
+                NavigationLink("查看主题色阶",value:Route.palette).accessibilityIdentifier("theme.palette")
             }
             Section {
                 let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"
-                PhotosPicker(selection:$item,matching:.images) {
-                    Label(pickerTitle,systemImage:"photo")
-                }.disabled(busy)
+                ImagePickerButton(title:pickerTitle,icon:"photo",busy:$busy,message:$issue) { data in
+                    let jpeg = try await ThemeOptions.decode(data)
+                    try Task.checkCancellation()
+                    try FileManager.default.createDirectory(at:URL.applicationSupportDirectory,withIntermediateDirectories:true)
+                    try jpeg.write(to:ThemeOptions.file,options:[.atomic,.completeFileProtection])
+                    store.wallpaper = UIImage(data:jpeg); options.usePicture.wrappedValue = true
+                }
                 if busy { ProgressView("正在保存") }
                 if store.wallpaper != nil {
                     Toggle("显示阅读背景",isOn:options.usePicture)
@@ -115,19 +117,6 @@ struct ThemeView:View {
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
         }.navigationTitle("颜色与背景")
-        .task(id:item) {
-            guard let item else { return }
-            busy = true; issue = ""
-            defer { busy = false; self.item = nil }
-            do {
-                guard let data = try await item.loadTransferable(type:Data.self) else { throw Failure("无法获取图片") }
-                let jpeg = try await ThemeOptions.decode(data)
-                try Task.checkCancellation()
-                try FileManager.default.createDirectory(at:URL.applicationSupportDirectory,withIntermediateDirectories:true)
-                try jpeg.write(to:ThemeOptions.file,options:[.atomic,.completeFileProtection])
-                store.wallpaper = UIImage(data:jpeg); options.usePicture.wrappedValue = true
-            } catch { if !Task.isCancelled { issue = error.localizedDescription } }
-        }
     }
 }
 

@@ -16,6 +16,7 @@ struct ThreadView:View {
     @State private var order = 0
     @State private var more = false
     @State private var authorOnly = false
+    @State private var immersive = false
     @State private var loading = false
     @State private var started = false
     @State private var issue = ""
@@ -28,6 +29,7 @@ struct ThreadView:View {
     @State private var mutatingStory = false
     @State private var delete = false
     @State private var reporting = false
+    @State private var safeNotice = false
     struct Selection: Identifiable {
         let post: Comment, anchor: String
         var id: String { post.id + ":" + anchor }
@@ -48,17 +50,22 @@ struct ThreadView:View {
                                 .disabled(loading).frame(maxWidth:.infinity).padding(10)
                         }
                         ForEach(posts) { post in
-                            if store.prefs.blacklist.hidesAuthor(post.author) {
+                            switch store.prefs.blacklist.display(post,immersive:immersive,revealed:revealed.contains(post.id)) {
+                            case .hidden:
                                 EmptyView()
-                            } else if post.floor > 1 && !revealed.contains(post.id) && store.prefs.blacklist.matches(post.text) {
-                                Button("第 \(post.floor) 楼已按关键词折叠，点此查看",systemImage:"eye.slash") {
-                                    revealed.insert(post.id)
-                                }.font(.footnote).padding().id(post.id)
-                            } else {
-                                CommentView(post:post,story:story,highlight:post.id == target,authorOnly:authorOnly,open:{ show(post) },refresh:{ reload += 1 })
+                            case .placeholder:
+                                if store.prefs.blacklist.hidesAuthor(post.author) {
+                                    BlockNotice(text:"第 \(post.floor) 楼的作者已被屏蔽").padding(.horizontal).id(post.id)
+                                } else {
+                                    Button("第 \(post.floor) 楼已按关键词折叠，点此查看",systemImage:"eye.slash") {
+                                        revealed.insert(post.id)
+                                    }.font(.footnote).padding().id(post.id)
+                                }
+                            case .visible:
+                                CommentView(post:post,story:story,highlight:post.id == target,authorOnly:authorOnly,immersive:immersive,open:{ show(post) },refresh:{ reload += 1 })
                                     .id(post.id)
                                     .onAppear { if !loading && post.floor > 0 { active = post.id } }
-                                Divider().padding(.leading,16)
+                                if !immersive { Divider().padding(.leading,16) }
                             }
                         }
                     }
@@ -98,8 +105,20 @@ struct ThreadView:View {
             }
         }
         .safeAreaInset(edge:.bottom) { if let story { controls(story) } }
+        .onChange(of:store.prefs.blacklist) { _,_ in revealed.removeAll() }
         .navigationTitle(story?.bar.barLabel.or("帖子详情") ?? "帖子详情").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement:.topBarTrailing) { options } }
+        .onChange(of:store.selected,initial:true) { _,_ in
+            safeNotice = store.account != nil && store.prefs.safe && store.prefs.suppressSafeNotice != true
+        }
+        .alert("安全模式已开启",isPresented:$safeNotice) {
+            Button("继续只读",role:.cancel) {}
+            Button("用百度贴吧打开") { openOfficial() }
+            Button("不再提示") { store.prefs.suppressSafeNotice = true }
+            Button("关闭安全模式",role:.destructive) { store.prefs.safe = false }
+        } message: {
+            Text("当前仅可浏览。发帖、回复、点赞等操作需要关闭安全模式，使用第三方客户端写入可能触发账号限制。")
+        }
         .task(id:"\(store.revision)-\(reload)") {
             if !started {
                 started = true
@@ -135,6 +154,14 @@ struct ThreadView:View {
             }
         }
     }
+    private func openOfficial() {
+        guard tid.number > 0 else { return }
+        let pid = initialPID.number > 0 ? "?pid=\(initialPID)#\(initialPID)" : ""
+        guard let url = URL(string:"https://tieba.baidu.com/p/\(tid)\(pid)") else { return }
+        UIApplication.shared.open(url,options:[.universalLinksOnly:true]) { opened in
+            if !opened { UIApplication.shared.open(url) }
+        }
+    }
     @ViewBuilder func header(_ s:Story) -> some View {
         VStack(alignment:.leading,spacing:12) {
             Text(s.title).font(.system(size:23*store.prefs.fontScale,weight:.bold)).textSelection(.enabled)
@@ -154,6 +181,10 @@ struct ThreadView:View {
     var options:some View {
         Menu {
             Toggle("只看楼主",isOn:$authorOnly)
+            Toggle("沉浸阅读",isOn:Binding(get:{ immersive },set:{ enabled in
+                immersive = enabled
+                if enabled { authorOnly = true }
+            })).accessibilityIdentifier("thread.immersive")
             Picker("排序",selection:$order) {
                 Text("正序").tag(0); Text("倒序").tag(1); Text("热门").tag(2)
             }
@@ -161,6 +192,7 @@ struct ThreadView:View {
             Button("跳转页码",systemImage:"book.pages") { jumpPage = true; jumpText = ""; jump = true }
             if let story {
                 Button("复制链接",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.link }
+                Button("用百度贴吧打开",systemImage:"arrow.up.forward.app") { openOfficial() }
                 if let link = story.link.secureURL { Link("在浏览器打开",destination:link) }
                 if store.canWrite && story.pid.number > 0 {
                     Button("举报主题",systemImage:"flag") { reporting = true }
@@ -169,7 +201,7 @@ struct ThreadView:View {
                     Button("删除主题",systemImage:"trash",role:.destructive) { delete = true }
                 }
             }
-        } label: { Image(systemName:"ellipsis") }
+        } label: { Image(systemName:"ellipsis") }.accessibilityLabel("帖子选项").accessibilityIdentifier("thread.options")
     }
     func controls(_ current:Story) -> some View {
         HStack(spacing:18) {
@@ -195,7 +227,8 @@ struct ThreadView:View {
             }
             Button("\(page)/\(total)") { jumpPage = true; jumpText = ""; jump = true }.font(.footnote.monospacedDigit())
             if let url = current.link.secureURL { ShareLink(item:url).labelStyle(.iconOnly) }
-        }.padding(.horizontal,18).padding(.vertical,10).background(.bar)
+        }.padding(.horizontal,18).padding(.vertical,10)
+        .padding(.bottom,store.prefs.liftReplyBar == false ? 0 : 16).background(.bar)
     }
     func change(_ current:Story,bookmark:Bool) {
         guard !mutatingStory else { return }
@@ -216,7 +249,13 @@ struct ThreadView:View {
             } catch { store.alert = error.localizedDescription }
         }
     }
-    func show(_ post:Comment,sub:String = "") { selection = Selection(post:post,anchor:sub) }
+    func show(_ post:Comment,sub:String = "") {
+        guard store.prefs.blacklist.display(post,immersive:immersive,revealed:revealed.contains(post.id)) == .visible else {
+            notice = "目标楼层已被屏蔽"
+            return
+        }
+        selection = Selection(post:post,anchor:sub)
+    }
     func fetch(_ pn:Int,pid:String = "",sub:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false) async {
         if loading && (append || prepend) { return }
         let token = UUID()

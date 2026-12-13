@@ -105,8 +105,7 @@ struct ForumView: View {
                         }
                     }
                     Button(store.savedBars.contains(name) ? "取消固定" : "固定到进吧",systemImage:"pin") {
-                        if store.savedBars.contains(name) { store.savedBars.removeAll { $0 == name } }
-                        else { store.savedBars.insert(name,at:0) }
+                        store.togglePin(name)
                     }
                     if let url = "https://tieba.baidu.com/f?kw=\(name.encoded)".secureURL { ShareLink(item:url) }
                 } label:{ Image(systemName:"ellipsis") }.disabled(busy)
@@ -165,13 +164,19 @@ struct FeedView: View {
     var isHome: Bool {
         switch feed { case .recommended,.following,.hot: true; default:false }
     }
-    var visible:[Story] {
+    private struct FeedItem:Identifiable {
+        let story:Story, blocked:Bool
+        var id:String { story.id }
+    }
+    private var visible:[FeedItem] {
         let rules = store.prefs.blacklist
         let read = rules.enabled && rules.hideRead && isHome ? Set(store.visits.map(\.tid)) : []
-        return rows.filter { s in
-            if rules.enabled && store.prefs.blockVideos && !s.video.isEmpty { return false }
-            if rules.enabled && store.prefs.onlyFollowing && feed == .recommended, let following, !following.contains(s.bar) { return false }
-            return !rules.hides(s) && !read.contains(s.tid)
+        return rows.compactMap { s in
+            if rules.enabled && store.prefs.blockVideos && !s.video.isEmpty { return nil }
+            if rules.enabled && store.prefs.onlyFollowing && feed == .recommended, let following, !following.contains(s.bar) { return nil }
+            let display = rules.display(s)
+            guard display != .hidden && !read.contains(s.tid) else { return nil }
+            return FeedItem(story:s,blocked:display == .placeholder)
         }
     }
     var body: some View {
@@ -180,8 +185,10 @@ struct FeedView: View {
                 if let header {
                     NavigationLink(value:Route.forumDetails(header)) {
                         VStack(alignment:.leading,spacing:5) {
-                            BarRow(bar:header)
-                            if !header.summary.isEmpty { Text(header.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                            BarRow(bar:header,showDetails:store.prefs.hideForumIntro != true)
+                            if store.prefs.hideForumIntro != true && !header.summary.isEmpty && header.members > 0 {
+                                Text(header.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                            }
                             if case .forum(_,let sort,let cid) = feed {
                                 LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
                             }
@@ -199,8 +206,12 @@ struct FeedView: View {
                 if !stories.isEmpty {
                     let dual = store.prefs.twoColumns
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10,alignment:.top),count:dual ? 2 : 1),spacing:10) {
-                        ForEach(stories) { story in
-                            StoryCard(story:story,dual:dual,bookmark:feed == .bookmarks,onFeedback:{ feedback = story })
+                        ForEach(stories) { item in
+                            if item.blocked {
+                                BlockNotice(text:"已按屏蔽规则折叠")
+                            } else {
+                                StoryCard(story:item.story,dual:dual,bookmark:feed == .bookmarks,onFeedback:{ feedback = item.story })
+                            }
                         }
                     }.padding(.horizontal,dual ? 10 : 12)
                 }

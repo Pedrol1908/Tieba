@@ -74,8 +74,8 @@ jobs:
       - name: Test launch
         timeout-minutes: 18
         run: bash Tools/simulator.sh launch
-      - name: Test tab restoration with real UI controls
-        timeout-minutes: 15
+      - name: Test tab restoration and settings with real UI controls
+        timeout-minutes: 20
         run: bash Tools/simulator.sh interactions
       - uses: actions/upload-artifact@v6
         if: always()

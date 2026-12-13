@@ -175,26 +175,55 @@ struct ForumHub:View {
     @State private var name = ""
     @State private var followed = [Bar]()
     @State private var errorText = ""
+    @State private var expanded = true
+    @State private var loading = false
+    @State private var pending:Bar?
+    @State private var removing = false
+    @State private var request = UUID()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var grid:Bool { store.prefs.forumGrid == true && !typeSize.isAccessibilitySize }
+    private var query:String { name.clean }
+    private func matching(_ names:[String]) -> [String] {
+        names.filter { query.isEmpty || $0.barLabel.localizedCaseInsensitiveContains(query) }
+    }
     var body:some View {
         List {
             Section {
                 HStack {
                     Image(systemName:"number").foregroundStyle(.secondary)
-                    TextField("输入吧名",text:$name).submitLabel(.go).onSubmit(go)
-                    Button("进吧",action:go).disabled(name.clean.isEmpty)
+                    TextField("筛选或输入吧名",text:$name).submitLabel(.go).onSubmit(go)
+                        .accessibilityIdentifier("forum.filter")
+                    if !name.isEmpty {
+                        Button("清空",systemImage:"xmark.circle.fill") { name = "" }
+                            .labelStyle(.iconOnly).foregroundStyle(.secondary).buttonStyle(.borderless)
+                    }
+                    Button("进吧",action:go).disabled(query.isEmpty).buttonStyle(.borderless)
                 }
                 if store.canWrite { NavigationLink(value:Route.sign) { Label("一键签到",systemImage:"calendar.badge.checkmark") } }
             }
-            if !store.savedBars.isEmpty {
+            let pinned = matching(store.savedBars)
+            if !pinned.isEmpty {
                 Section("已固定") {
-                    ForEach(store.savedBars,id:\.self) { name in barLink(name,"pin.fill") }
-                        .onDelete { store.savedBars.remove(atOffsets:$0) }
+                    barRows(pinned.map { key in followed.first { $0.name == key } ?? Bar(name:key) },pinned:true)
                 }
             }
-            if store.prefs.showRecent && !store.recent.isEmpty {
-                Section("最近访问") {
-                    ForEach(store.recent.prefix(8),id:\.self) { name in barLink(name,"clock") }
-                        .onDelete { store.recent.remove(atOffsets:$0) }
+            let recent = matching(store.recent)
+            if store.prefs.showRecent && !recent.isEmpty {
+                Section {
+                    DisclosureGroup("最近访问",isExpanded:$expanded) {
+                        ScrollView(.horizontal) {
+                            HStack {
+                                ForEach(recent,id:\.self) { title in
+                                    Button { store.path.append(.bar(title)) } label: {
+                                        Label(title.barLabel,systemImage:"clock").font(.subheadline)
+                                    }.buttonStyle(.bordered).buttonBorderShape(.capsule).contextMenu {
+                                        pinButton(title)
+                                        Button("移除记录",systemImage:"trash",role:.destructive) { store.recent.removeAll { $0 == title } }
+                                    }
+                                }
+                            }
+                        }.scrollIndicators(.hidden)
+                    }
                 }
             }
             if let a = store.account {
@@ -203,8 +232,11 @@ struct ForumHub:View {
                         Text("热度").tag(0); Text("最新").tag(1); Text("等级").tag(2); Text("名称").tag(3)
                     }.pickerStyle(.segmented)
                     NavigationLink("查看全部",value:Route.bars(a.id))
-                    ForEach(ordered) { b in NavigationLink(value:Route.bar(b.name)) { BarRow(bar:b) } }
-                    if !errorText.isEmpty { Text(errorText).font(.caption).foregroundStyle(.secondary) }
+                    let ordered = Bar.followed(followed,sort:store.prefs.barSort,filter:query)
+                    barRows(ordered,pinned:false)
+                    if loading { ProgressView("正在同步关注的吧") }
+                    else if !errorText.isEmpty { StatusView(message:errorText,compact:true,retry:{ Task { await load() } }) }
+                    else if ordered.isEmpty { Text(query.isEmpty ? "暂无关注的吧" : "已关注的吧中没有匹配项").foregroundStyle(.secondary) }
                 }
             } else {
                 Section("常用入口") {
@@ -212,33 +244,93 @@ struct ForumHub:View {
                     Button("登录后同步关注的吧") { store.login = true }
                 }
             }
-            Section("发现更多") {
-                ForEach(["苹果","iPhone","摄影","旅行","数码","美食","读书","电影"],id:\.self) { title in barLink(title,"number") }
+            let discover = matching(["苹果","iPhone","摄影","旅行","数码","美食","读书","电影"])
+            if !discover.isEmpty {
+                Section("发现更多") {
+                    ForEach(discover,id:\.self) { title in
+                        NavigationLink(value:Route.bar(title)) { Label(title.barLabel,systemImage:"number") }
+                            .accessibilityIdentifier("forum.open." + title)
+                            .contextMenu { pinButton(title) }
+                    }
+                }
             }
-        }.task(id:store.selected) { await load() }.refreshable { await load() }
+        }.scrollDismissesKeyboard(.interactively)
+        .task(id:store.selected) { await load() }.refreshable { await load() }
+        .confirmationDialog("取消关注\(pending?.name.barLabel ?? "")？",
+            isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
+            titleVisibility:.visible,presenting:pending) { bar in
+                Button("取消关注",role:.destructive) { Task { await unfollow(bar) } }
+            }
     }
-    var ordered:[Bar] {
-        followed.sorted { a,b in
-            switch store.prefs.barSort {
-            case 0 where a.heat != b.heat: return a.heat > b.heat
-            case 1 where a.id != b.id: return a.id.number > b.id.number
-            case 2 where a.level != b.level: return a.level > b.level
-            default: return a.name.localizedStandardCompare(b.name) == .orderedAscending
+    @ViewBuilder private func barRows(_ bars:[Bar],pinned:Bool) -> some View {
+        if grid && !bars.isEmpty {
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:148),spacing:10)],spacing:12) {
+                ForEach(bars,id:\.name) { bar in
+                    Button { store.path.append(.bar(bar.name)) } label: {
+                        HStack(spacing:8) {
+                            RemoteImage(url:bar.avatar.secureURL,size:128,icon:"number")
+                                .frame(width:36,height:36).clipShape(.rect(cornerRadius:10))
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(bar.name.barLabel).font(.subheadline.bold()).lineLimit(1)
+                                HStack(spacing:4) {
+                                    if bar.level > 0 { Text("Lv.\(bar.level)") }
+                                    if bar.signed { Text("已签").foregroundStyle(.green) }
+                                }.font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength:0)
+                        }.frame(minHeight:46).contentShape(Rectangle())
+                    }.buttonStyle(.plain).contextMenu { actions(bar) }
+                }
+            }.listRowInsets(EdgeInsets(top:10,leading:12,bottom:10,trailing:12))
+        } else {
+            ForEach(bars,id:\.name) { bar in
+                NavigationLink(value:Route.bar(bar.name)) { BarRow(bar:bar) }
+                    .contextMenu { actions(bar) }
+                    .swipeActions {
+                        if pinned { Button("取消固定",systemImage:"pin.slash") { store.togglePin(bar.name) }.tint(.orange) }
+                        else { pinButton(bar.name) }
+                    }
             }
         }
     }
-    func barLink(_ name:String,_ icon:String) -> some View {
-        NavigationLink(value:Route.bar(name)) { Label(name.barLabel,systemImage:icon) }
-            .accessibilityIdentifier("forum.open." + name)
+    private func pinButton(_ name:String) -> some View {
+        let pinned = store.savedBars.contains(name)
+        return Button(pinned ? "取消固定" : "固定到进吧",systemImage:pinned ? "pin.slash" : "pin") { store.togglePin(name) }
+    }
+    @ViewBuilder private func actions(_ bar:Bar) -> some View {
+        pinButton(bar.name)
+        if bar.liked && store.canWrite && !removing {
+            Button("取消关注",systemImage:"person.badge.minus",role:.destructive) { pending = bar }
+        }
+    }
+    private func unfollow(_ bar:Bar) async {
+        guard bar.liked && store.canWrite && !removing && followed.contains(where:{ $0.id == bar.id }) else { return }
+        let owner = store.selected
+        removing = true
+        defer { removing = false }
+        do {
+            try await store.client.likeBar(bar)
+            guard owner == store.selected else { return }
+            request = UUID(); loading = false
+            followed.removeAll { $0.id == bar.id }
+            store.revision += 1
+        } catch { if owner == store.selected { store.alert = error.localizedDescription } }
     }
     func go() {
         guard !name.clean.isEmpty else { return }
         store.path.append(.bar(name.clean.withoutBar)); name = ""
     }
     func load() async {
-        guard store.account != nil else { return }
-        do { errorText = ""; followed = try await store.client.allBars() }
-        catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+        guard let owner = store.account?.id else { followed = []; return }
+        let token = UUID()
+        request = token; loading = true; errorText = ""
+        defer { if request == token { loading = false } }
+        do {
+            let bars = try await store.client.allBars()
+            try Task.checkCancellation()
+            guard owner == store.selected && request == token else { return }
+            followed = bars
+        } catch { if !Task.isCancelled && request == token { errorText = error.localizedDescription } }
     }
 }
 

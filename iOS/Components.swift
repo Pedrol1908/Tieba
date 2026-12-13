@@ -7,17 +7,34 @@ struct DisplayMenu: View {
     @EnvironmentObject private var store: Store
     var body: some View {
         Menu {
-            Picker("排版",selection:$store.prefs.twoColumns) {
-                Label("单列",systemImage:"rectangle.grid.1x2").tag(false)
-                Label("双列",systemImage:"square.grid.2x2").tag(true)
+            if store.tab == .forums {
+                Toggle("进吧多列布局",isOn:Binding(get:{ store.prefs.forumGrid ?? false },set:{ store.prefs.forumGrid = $0 }))
+                Toggle("最近访问",isOn:$store.prefs.showRecent)
+                Picker("关注的吧排序",selection:$store.prefs.barSort) {
+                    Text("热度").tag(0); Text("最新").tag(1); Text("等级").tag(2); Text("名称").tag(3)
+                }
+            } else {
+                Picker("排版",selection:$store.prefs.twoColumns) {
+                    Label("单列",systemImage:"rectangle.grid.1x2").tag(false)
+                    Label("双列",systemImage:"square.grid.2x2").tag(true)
+                }
+                Toggle("紧凑模式",isOn:$store.prefs.compact)
+                Toggle("显示图片",isOn:$store.prefs.showPictures)
             }
-            Toggle("紧凑模式",isOn:$store.prefs.compact)
-            Toggle("显示图片",isOn:$store.prefs.showPictures)
             Divider()
             Button("浏览历史",systemImage:"clock") { store.path.append(.history) }
             Button("屏蔽管理",systemImage:"eye.slash") { store.path.append(.filters) }
             Button("设置",systemImage:"gearshape") { store.path.append(.settings) }
         } label: { Image(systemName:"ellipsis") }.accessibilityLabel("显示与设置")
+    }
+}
+
+struct BlockNotice:View {
+    let text:String
+    var body:some View {
+        Label(text,systemImage:"eye.slash").font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            .background(Color(.secondarySystemFill),in:.rect(cornerRadius:12))
     }
 }
 
@@ -246,13 +263,14 @@ private struct ZoomImage: UIViewRepresentable {
 }
 private struct FullPhoto: View {
     var url:URL
+    let dim:Bool
     @State private var image:UIImage?
     @State private var problem = ""
     @State private var reload = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Group {
-            if let image { ZoomImage(image:image) }
+            if let image { ZoomImage(image:image).brightness(dim ? -0.14 : 0) }
             else if !problem.isEmpty { StatusView(message:problem,retry:{ reload += 1 }) }
             else { ProgressView() }
         }.task(id:reload) {
@@ -263,6 +281,7 @@ private struct FullPhoto: View {
 }
 struct GalleryView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject private var store:Store
     let context:GalleryContext?
     @State private var album:GalleryAlbum
@@ -290,7 +309,8 @@ struct GalleryView: View {
             else {
                 TabView(selection:$focus) {
                     ForEach(album.photos,id:\.key) { photo in
-                        FullPhoto(url:displayed(photo)).id(photo.key + displayed(photo).absoluteString).tag(photo.key)
+                        FullPhoto(url:displayed(photo),dim:scheme == .dark && store.prefs.darkenImages)
+                            .id(photo.key + displayed(photo).absoluteString).tag(photo.key)
                             .onLongPressGesture { save(photo.original) }
                     }
                 }.tabViewStyle(.page(indexDisplayMode:.never))
@@ -334,7 +354,7 @@ struct GalleryView: View {
                     }
                 }.font(.footnote).buttonStyle(.bordered).tint(.white).padding(.bottom,6)
             }
-        }.preferredColorScheme(.dark)
+        }.environment(\.colorScheme,.dark)
         .task(id:"\(focus)/\(retry)") { await expand() }
         .alert(result,isPresented:Binding(get:{ !result.isEmpty },set:{ if !$0 { result = "" } })) { Button("好",role:.cancel) {} }
     }
@@ -398,6 +418,7 @@ struct PlayerView: View {
 
 struct BarRow: View {
     var bar:Bar
+    var showDetails = true
     var body: some View {
         HStack(spacing:12) {
             RemoteImage(url:bar.avatar.secureURL,size:180,icon:"number")
@@ -407,9 +428,9 @@ struct BarRow: View {
                     Text(bar.name.barLabel).font(.headline).lineLimit(1)
                     if bar.level > 0 { LabelPill(text:"Lv.\(bar.level)") }
                 }
-                if bar.members > 0 {
+                if showDetails && bar.members > 0 {
                     Text("关注 \(bar.members.brief)  ·  帖子 \(bar.posts.brief)").font(.caption).foregroundStyle(.secondary)
-                } else if !bar.summary.isEmpty { Text(bar.summary).lineLimit(1).font(.caption).foregroundStyle(.secondary) }
+                } else if showDetails && !bar.summary.isEmpty { Text(bar.summary).lineLimit(1).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
             if bar.signed { Image(systemName:"checkmark.circle.fill").foregroundStyle(.green) }

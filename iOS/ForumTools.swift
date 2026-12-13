@@ -17,7 +17,10 @@ struct SignView:View {
             Section {
                 Toggle("请求双倍经验",isOn:$store.prefs.doubleXP)
                 Toggle("签到前确认",isOn:$store.prefs.confirmSign)
-                Stepper("间隔 \(Int(store.prefs.signDelay)) 秒",value:$store.prefs.signDelay,in:1...30,step:1)
+                Toggle("慢速签到",isOn:Binding(get:{ store.prefs.slowSign == true },set:{ store.prefs.slowSign = $0 }))
+                    .disabled(running)
+                if store.prefs.slowSign == true { Text("逐个签到间隔 3.5 至 8 秒").font(.caption).foregroundStyle(.secondary) }
+                else { Stepper("间隔 \(Int(store.prefs.signDelay)) 秒",value:$store.prefs.signDelay,in:1...30,step:1) }
                 if running {
                     ProgressView("已处理 \(report.count) 个吧",value:Double(report.count),total:Double(max(1,report.count+candidates.count)))
                     Button("停止签到",role:.destructive) { task?.cancel() }
@@ -63,12 +66,13 @@ struct SignView:View {
         catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
     func start(_ list:[Bar]) {
-        guard !running && !store.backgroundBusy && store.canWrite else { return }
+        guard !running && !store.manualSigning && !store.backgroundBusy && store.canWrite && !list.isEmpty else { return }
         let owner = store.selected
         running = true
         store.manualSigning = true
         task = Task {
             defer { running = false; store.manualSigning = false }
+            guard !Task.isCancelled,store.selected == owner,store.canWrite else { return }
             var completed = Set<String>()
             if store.prefs.useMSign {
                 do {
@@ -77,7 +81,7 @@ struct SignView:View {
                 } catch { issue = error.localizedDescription; return }
             }
             for (i,bar) in list.filter({ !completed.contains($0.id) }).enumerated() {
-                if i > 0 { try? await Task.sleep(for:.seconds(store.prefs.signDelay)) }
+                if i > 0 { try? await Task.sleep(for:.seconds(store.prefs.nextSignDelay)) }
                 guard !Task.isCancelled && store.canWrite && store.selected == owner else { return }
                 do { try await store.client.sign(bar,bonus:store.prefs.doubleXP); report[bar.id] = "已签到" }
                 catch { report[bar.id] = error.localizedDescription; if store.prefs.failStop { return } }

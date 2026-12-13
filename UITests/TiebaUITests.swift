@@ -49,4 +49,25 @@ final class TiebaUITests:XCTestCase {
         tap(element(app,"strip.推荐"))
         XCTAssertTrue(element(app,"strip.推荐").isSelected)
     }
+    func testSettingsSubpagesAndReturnToAccount() {
+        let app = launch()
+        tap(app.tabBars.buttons["我的"])
+        tap(element(app,"account.settings"))
+        tap(element(app,"settings.filters"))
+        XCTAssertTrue(element(app,"filters.hide").waitForExistence(timeout:20))
+        back(app)
+        let theme = element(app,"settings.theme")
+        XCTAssertTrue(theme.waitForExistence(timeout:20))
+        if !theme.isHittable { app.swipeUp() }
+        tap(theme)
+        tap(element(app,"theme.palette"))
+        XCTAssertTrue(app.staticTexts["primary100"].waitForExistence(timeout:20))
+        back(app)
+        XCTAssertTrue(element(app,"theme.palette").waitForExistence(timeout:20))
+        back(app)
+        XCTAssertTrue(theme.waitForExistence(timeout:20))
+        back(app)
+        XCTAssertTrue(element(app,"account.settings").waitForExistence(timeout:20))
+        XCTAssertTrue(app.tabBars.buttons["我的"].isSelected)
+    }
 }

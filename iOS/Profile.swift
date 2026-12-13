@@ -231,6 +231,9 @@ struct MyView:View {
                 }
             }
             Section("应用") {
+                if let version = store.availableUpdate {
+                    Link("有新版本 · \(version.version) 构建 \(version.build)",destination:version.page)
+                }
                 row("浏览历史","clock",.history)
                 row("账号管理","person.crop.circle.badge.checkmark",.accounts)
                 row("设置","gearshape",.settings)

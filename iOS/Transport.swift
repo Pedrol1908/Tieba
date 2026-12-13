@@ -1,6 +1,71 @@
 import Foundation
 import CryptoKit
 
+struct AppRelease:Equatable {
+    let version:String, build:Int, page:URL
+    static var currentBuild:Int { (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?.number ?? 0 }
+    static func newest(in data:Node) throws -> AppRelease {
+        let releases:[AppRelease] = data.list.compactMap { row in
+            let tag = row["tag_name"].value
+            let fields = tag.split(separator:"-",omittingEmptySubsequences:false)
+            guard !row["draft"].yes,fields.count == 3,fields[0] == "ios",fields[1].hasPrefix("v"),
+                  let build = Int(fields[2]),build > 0,String(build) == String(fields[2]) else { return nil }
+            let version = String(fields[1].dropFirst())
+            let digits = version.split(separator:".",omittingEmptySubsequences:false)
+            guard digits.count == 3,digits.allSatisfy({ Int($0) != nil && $0.allSatisfy(\.isNumber) }),
+                  row["assets"].list.contains(where:{ $0["name"].value == "Tieba-unsigned.ipa" && $0["state"].value == "uploaded" }),
+                  let page = URL(string:"https://github.com/Pedrol1908/Tieba/releases/tag/" + tag) else { return nil }
+            return AppRelease(version:version,build:build,page:page)
+        }
+        guard let latest = releases.max(by:{ $0.build < $1.build }) else { throw Failure("没有找到包含 IPA 的 iOS 发行版") }
+        return latest
+    }
+    static func check() async throws -> AppRelease {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 15
+        let session = URLSession(configuration:config,delegate:NoRedirects(),delegateQueue:nil)
+        defer { session.finishTasksAndInvalidate() }
+        let url = URL(string:"https://api.github.com/repos/Pedrol1908/Tieba/releases?per_page=20")!
+        var request = URLRequest(url:url)
+        request.setValue("TiebaLite-iOS",forHTTPHeaderField:"User-Agent")
+        request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
+        let (data,response) = try await session.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,data.count < 4 * 1024 * 1024 else {
+            throw Failure("无法从 GitHub 检查更新，请稍后再试或打开版本页面。")
+        }
+        return try newest(in:Node(json:data))
+    }
+}
+
+enum PictureWatermark:String,Codable,CaseIterable {
+    case off = "0", user = "1", forum = "2"
+    var label:String {
+        switch self { case .off:"不添加"; case .user:"用户名"; case .forum:"吧名" }
+    }
+}
+
+struct PictureUpload {
+    static let chunkSize = 512_000
+    static func limit(original:Bool) -> Int { (original ? 10 : 5) * 1024 * 1024 }
+    let width:Int, height:Int, bar:String, original:Bool, watermark:PictureWatermark
+    func chunks(count:Int) throws -> [Range<Int>] {
+        guard width > 0, height > 0, count > 0, count <= Self.limit(original:original) else {
+            throw Failure("图片尺寸无效或超过\(original ? 10 : 5) MB 限制")
+        }
+        return stride(from:0,to:count,by:Self.chunkSize).map { $0..<min(count,$0+Self.chunkSize) }
+    }
+    func fields(range:Range<Int>,total:Int,resource:String) -> [String:String] {
+        var values = ["alt":"json","chunkNo":String(range.lowerBound/Self.chunkSize+1),
+                      "groupId":"1","height":String(height),"isFinish":range.upperBound == total ? "1":"0",
+                      "is_bjh":"0","pic_water_type":watermark.rawValue,"resourceId":resource,
+                      "saveOrigin":original ? "1":"0","size":String(total),"width":String(width)]
+        if !bar.isEmpty { values["forum_name"] = bar; values["small_flow_fname"] = bar }
+        return values
+    }
+}
+
 struct Account: Codable, Identifiable, Equatable {
     var id = "", name = "", portrait = "", bduss = "", stoken = "", tbs = ""
     var verifiedAt:Date?
@@ -400,16 +465,16 @@ extension Client {
     func uploadAvatar(_ bytes:Data) async throws {
         _ = try await uploadPart("/c/c/img/portrait",data:bytes,name:"pic",fields:[:])
     }
-    func upload(_ image:Data, width:Int, height:Int, bar:String, original:Bool) async throws -> String {
-        let size = 512_000
-        let resource = Insecure.MD5.hash(data:image).map { String(format:"%02x",$0) }.joined() + String(size)
+    func upload(_ image:Data,width:Int,height:Int,bar:String,original:Bool,watermark:PictureWatermark) async throws -> String {
+        try Access.check(false,safe:safe,account:account)
+        let plan = PictureUpload(width:width,height:height,bar:bar,original:original,watermark:watermark)
+        let chunks = try plan.chunks(count:image.count)
+        let resource = Insecure.MD5.hash(data:image).map { String(format:"%02x",$0) }.joined() + String(PictureUpload.chunkSize)
         var result = Node()
-        for start in stride(from:0,to:image.count,by:size) {
-            let end = min(image.count,start+size)
-            let fields = ["alt":"json","chunkNo":String(start/size+1),"forum_name":bar,"groupId":"1","height":String(height),
-                          "isFinish":end == image.count ? "1":"0","is_bjh":"0","pic_water_type":"2","resourceId":resource,
-                          "saveOrigin":original ? "1":"0","size":String(image.count),"small_flow_fname":bar,"width":String(width)]
-            result = try await uploadPart("/c/s/uploadPicture",data:image.subdata(in:start..<end),name:"chunk",fields:fields)
+        for range in chunks {
+            try Task.checkCancellation()
+            let fields = plan.fields(range:range,total:image.count,resource:resource)
+            result = try await uploadPart("/c/s/uploadPicture",data:image.subdata(in:range),name:"chunk",fields:fields)
         }
         return try Self.pictureTag(result,width:width,height:height)
     }

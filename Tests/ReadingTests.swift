@@ -1,0 +1,91 @@
+import Foundation
+
+func testReadingAndUpload() throws {
+    func release(_ tag:String,draft:Bool = false,asset:String = "Tieba-unsigned.ipa") -> Object {
+        ["tag_name":tag,"draft":draft,"assets":[["name":asset,"state":"uploaded"]],"html_url":"https://example.org/"]
+    }
+    let result = try AppRelease.newest(in:Node([release("ios-v1.9.1-20"),release("ios-v1.9.1-21"),release("ios-v1.9.1-9"),
+        release("ios-v1.9.2-30",draft:true),release("ios-v1.9.1-90",asset:"test.apk"),release("ios-v1.9/2-99")]))
+    precondition(result.build == 21 && result.page.absoluteString == "https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-21")
+    precondition((try? AppRelease.newest(in:Node([]))) == nil)
+    print("PASS: update checks use published iOS builds with uploaded IPA assets and a fixed release host")
+    precondition(Draft(bar:"苹果").destination(afterPublishing:"42") == .thread("42","",""))
+    precondition(Draft(tid:"42").destination(afterPublishing:"72") == .thread("42","72",""))
+    precondition(Draft(tid:"42",pid:"72").destination(afterPublishing:"73") == .thread("42","72","73"))
+    precondition(Draft(tid:"42",pid:"72",sub:"73").destination(afterPublishing:"74") == .thread("42","72","74"))
+    precondition(Draft(tid:"42",pid:"72").destination(afterPublishing:"0") == nil)
+    print("PASS: published thread, floor and nested reply use the new server ID and preserve the parent")
+
+    let one = Bar(Node(["forum_id":"9007199254740993","forum_name":"B","level_id":2,"hot_num":27] as Object))
+    let two = Bar(Node(["forum_id":"9007199254740994","forum_name":"a","level_id":5,"hot_num":27] as Object))
+    let three = Bar(Node(["forum_id":"10","forum_name":"苹果","level_id":3,"hot_num":29] as Object))
+    let bars = [one,two,three]
+    precondition(Bar.followed(bars,sort:0,filter:"") == [three,one,two])
+    precondition(Bar.followed(bars,sort:1,filter:"") == [two,one,three])
+    precondition(Bar.followed(bars,sort:2,filter:"") == [two,three,one])
+    precondition(Bar.followed(bars,sort:3,filter:"") == [one,two,three])
+    precondition(Bar.followed(bars,sort:3,filter:" 苹果吧 ") == [three])
+    precondition(Bar.followed(bars,sort:1,filter:"A") == [two])
+    print("PASS: forum heat, 64-bit ID, level, UTF-16 name order and local filtering")
+    var done = two
+    done.id = "19"; done.signed = true
+    let candidates = SignPlan.eligible([done,one,two,two,three],limits:Node(["level":"3","msign_step_num":1] as Object))
+    precondition(candidates == [two.id])
+    let ok = ["forum_id":two.id,"signed":"1"]
+    let fail = ["forum_id":three.id,"signed":"0"]
+    let report = try SignPlan.confirmed(Node(["info":[ok,fail]]),requested:[two.id,three.id])
+    precondition(report == [two.id])
+    for result in [Node(["info":[ok,ok]]),Node(["info":[fail]]),Node(["info":[["forum_id":two.id]]]),
+                   Node(["is_timeout":"1","info":[ok]] as Object)] {
+        precondition((try? SignPlan.confirmed(result,requested:[two.id])) == nil)
+    }
+    print("PASS: batch sign-in limits and ambiguous, missing, duplicate or timed-out results")
+
+    var rules = FilterRules()
+    rules.keywords = ["折叠"]
+    func post(_ floor:Int) -> Comment {
+        Comment(Node(["id":101,"author_id":73,"floor":floor,"content":[["text":"折叠文字"]]] as Object))
+    }
+    var story = Story(Node(["id":11]))
+    story.title = "折叠"
+    precondition(rules.display(story) == .placeholder)
+    precondition(rules.display(post(1)) == .visible && rules.display(post(2)) == .placeholder)
+    precondition(rules.display(post(1),nested:true) == .placeholder)
+    precondition(rules.display(post(0),nested:true,revealed:true) == .visible)
+    precondition(rules.display(post(2),immersive:true,revealed:true) == .hidden)
+    rules.members = ["73":"屏蔽"]
+    precondition(rules.display(post(2),revealed:true) == .placeholder)
+    rules.hideBlockedContent = true
+    precondition(rules.display(post(1)) == .hidden && rules.display(story) == .hidden)
+    let data = try JSONEncoder().encode(rules)
+    let restored = try JSONDecoder().decode(FilterRules.self,from:data)
+    precondition(restored == rules)
+    rules.enabled = false
+    precondition(rules.display(post(1)) == .visible && rules.display(story) == .visible)
+    print("PASS: first floor exception, nested replies, author precedence, immersive reading and hide preference")
+
+    for original in [false,true] {
+        let limit = PictureUpload.limit(original:original)
+        precondition(limit == (original ? 10_485_760 : 5_242_880))
+        for (index,mark) in PictureWatermark.allCases.enumerated() {
+            let plan = PictureUpload(width:640,height:480,bar:original ? "苹果" : "",original:original,watermark:mark)
+            for invalid in [-1,0,limit+1] { precondition((try? plan.chunks(count:invalid)) == nil) }
+            for count in [1,511_999,512_000,512_001,1_024_000,limit] {
+                let chunks = try plan.chunks(count:count)
+                precondition(chunks.count == (count+511_999)/512_000)
+                var offset = 0
+                for (n,chunk) in chunks.enumerated() {
+                    let f = plan.fields(range:chunk,total:count,resource:"test")
+                    precondition(chunk.lowerBound == offset && chunk.count <= 512_000 && !chunk.isEmpty)
+                    precondition(f["isFinish"] == (n == chunks.count-1 ? "1":"0") && f["chunkNo"] == String(n+1))
+                    precondition(f["size"] == String(count) && f["saveOrigin"] == (original ? "1":"0"))
+                    precondition(f["pic_water_type"] == String(index) && f["forum_name"] == (original ? "苹果":nil))
+                    precondition(f["small_flow_fname"] == f["forum_name"] && f["resourceId"] == "test")
+                    offset = chunk.upperBound
+                }
+                precondition(offset == count)
+            }
+        }
+    }
+    print("PASS: three watermarks, 512000-byte chunks, empty forum fields, last part and 5/10 MiB limits")
+}

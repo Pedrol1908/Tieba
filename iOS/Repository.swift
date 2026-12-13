@@ -269,7 +269,13 @@ extension Client {
         if uid == account?.id {
             let data = try await form("/c/f/forum/forumGuide",["sort_type":"0","call_from":"1","page_no":String(page),
                                                                "res_num":"50","top_forum_num":"0"])
-            let bars = data["like_forum"].list.map { Bar($0) }.unique()
+            // forumGuide returns only followed forums and often omits is_like.
+            let bars = data["like_forum"].list.compactMap { row -> Bar? in
+                var bar = Bar(row)
+                guard bar.id.number > 0 && !bar.name.clean.isEmpty else { return nil }
+                bar.liked = true
+                return bar
+            }.unique()
             return (bars,!bars.isEmpty && data["like_forum_has_more"].yes)
         }
         let d = try await form("/c/f/forum/like",["page_no":String(page),"page_size":"50","uid":account?.id ?? "",

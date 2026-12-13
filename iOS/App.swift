@@ -20,15 +20,27 @@ struct Preferences: Codable {
     var forumAction:ForumAction?
     var imageLoadMode:ImageLoadMode?
     var collapseMedia:Bool?
+    var forumGrid:Bool?
+    var hideForumIntro:Bool?
+    var liftReplyBar:Bool?
+    var filePicker:Bool?
+    var watermark:PictureWatermark?
+    var preserveImageFile:Bool?
+    var suppressSafeNotice:Bool?
+    var checkPreviews:Bool?
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
     var blacklist = FilterRules()
     var tail = "", useTail = false, rememberDrafts = true
-    var privateHistory = false, useMSign = false, failStop = true
-    var signMinute = 480, autoOwner = "", lastAutoDay = "", autoReport = "", notifyOwner = ""
+    var privateHistory = false, useMSign = true, failStop = true
+    var signMinute = 540, autoOwner = "", lastAutoDay = "", autoReport = "", notifyOwner = ""
+    var slowSign:Bool? = true
+    var nextSignDelay:Double {
+        slowSign == true ? Double(Int.random(in:3500..<8000))/1000 : max(1,min(30,signDelay))
+    }
     var previousSignDays:[String:String]?
     var darkenImages = true, showUsername = false, showRecent = true, blockVideos = false
     var onlyFollowing = false, refreshButton = false, stickySort = 0, barSort = 0
-    var bookmarkLZ = false, bookmarkDescending = false, browser = 0, showRecommended = true
+    var bookmarkLZ = true, bookmarkDescending = false, browser = 0, showRecommended = true
     var theme:ThemeOptions?
     var accent: Color {
         if let theme, theme.enabled { return theme.color }
@@ -89,6 +101,7 @@ enum Local {
     @Published var homeRefresh = 0
     @Published var login = false
     @Published var draft: Draft?
+    var published:EntryPoint?
     @Published var alert = ""
     @Published var revision = 0
     @Published var unread = 0
@@ -96,6 +109,10 @@ enum Local {
     @Published var backgroundBusy = false
     @Published var checkingSession = false
     @Published var sessionNote = ""
+    @Published var availableUpdate:AppRelease?
+    @Published var checkingUpdate = false
+    @Published var updateMessage = ""
+    private var checkedAt:Date?
     @Published var manualSigning = false
     @Published private(set) var wifi = false
     private let network = NWPathMonitor()
@@ -135,6 +152,8 @@ enum Local {
     deinit { network.cancel() }
     func switchTo(_ id:String) {
         if selected != id {
+            published = nil
+            draft = nil
             var days = prefs.previousSignDays ?? [:]
             if !selected.isEmpty { days[selected] = prefs.lastAutoDay }
             prefs.previousSignDays = days.filter { pair in accounts.contains { $0.id == pair.key } }
@@ -155,6 +174,26 @@ enum Local {
         try Keychain.save(all)
         accounts = all
         if activate { switchTo(a.id) }
+    }
+    func checkUpdate(manual:Bool = false) async {
+        guard !checkingUpdate else { return }
+        if !manual {
+            guard prefs.checkPreviews == true else { availableUpdate = nil; updateMessage = ""; return }
+            if let checkedAt,Date().timeIntervalSince(checkedAt) < 86_400 { return }
+        }
+        checkingUpdate = true
+        updateMessage = ""
+        defer { checkingUpdate = false }
+        do {
+            let latest = try await AppRelease.check()
+            try Task.checkCancellation()
+            guard manual || prefs.checkPreviews == true else { return }
+            checkedAt = Date()
+            availableUpdate = latest.build > AppRelease.currentBuild ? latest : nil
+            if availableUpdate == nil { updateMessage = "已是最新构建" }
+        } catch {
+            if !Task.isCancelled { updateMessage = error.localizedDescription }
+        }
     }
     func refreshAccount(force:Bool = false) async {
         guard let current = account, !checkingSession else { return }
@@ -190,8 +229,21 @@ enum Local {
         draft = drafts.first { $0.id == value.id } ?? value
     }
     func saveDraft(_ value:Draft) {
+        guard !value.uid.isEmpty, value.uid == selected else { return }
         drafts.removeAll { $0.id == value.id }
         if prefs.rememberDrafts && (!value.title.clean.isEmpty || !value.text.clean.isEmpty) { drafts.insert(value,at:0) }
+    }
+    func finishPosting() {
+        guard case let .thread(tid,pid,sub)? = published else { return }
+        published = nil
+        let destination:Route = sub.isEmpty ? .thread(tid,pid) : .nested(tid,pid,sub)
+        switch path.last {
+        case let .thread(open,_), let .savedThread(open,_), let .nested(open,_,_):
+            if open == tid { path[path.count-1] = destination }
+            else { path.append(destination) }
+        default: path.append(destination)
+        }
+        revision += 1
     }
     func record(_ story:Story, pid:String) {
         guard prefs.history && !prefs.privateHistory else { return }
@@ -201,6 +253,11 @@ enum Local {
     func remember(_ name:String) {
         guard prefs.history && !prefs.privateHistory && !name.isEmpty else { return }
         recent = [name] + recent.filter { $0 != name }.prefix(49)
+    }
+    func togglePin(_ name:String) {
+        guard !name.clean.isEmpty else { return }
+        if savedBars.contains(name) { savedBars.removeAll { $0 == name } }
+        else { savedBars.insert(name,at:0) }
     }
     func rememberSearch(_ word:String) {
         if prefs.saveSearch && !prefs.privateHistory && !word.isEmpty {
@@ -291,24 +348,30 @@ struct RootView: View {
                 ToolbarItemGroup(placement:.topBarTrailing) {
                     Button { store.path.append(.search("","")) } label: { Image(systemName:"magnifyingglass") }.accessibilityLabel("搜索")
                     if store.tab == .me {
-                        Button { store.path.append(.settings) } label: { Image(systemName:"gearshape") }.accessibilityLabel("设置")
+                        Button { store.path.append(.settings) } label: { Image(systemName:"gearshape") }
+                            .accessibilityLabel("设置").accessibilityIdentifier("account.settings")
                     } else { DisplayMenu() }
                 }
             }
             .navigationDestination(for:Route.self) { route in destination(route) }
         }
         .sheet(isPresented:$store.login) { LoginView() }
-        .sheet(item:$store.draft) { draft in Composer(initial:draft) }
+        .sheet(item:$store.draft,onDismiss:store.finishPosting) { draft in Composer(initial:draft) }
         .alert("贴吧 Lite",isPresented:Binding(get:{ !store.alert.isEmpty },set:{ if !$0 { store.alert = "" } })) {
             Button("好",role:.cancel) {}
         } message: { Text(store.alert) }
         .task(id:store.selected) { await store.refreshAccount(); await store.updateInbox() }
+        .task(id:store.prefs.checkPreviews) { await store.checkUpdate() }
         .onChange(of:phase,initial:true) { _,phase in
-            if phase == .active { Task { await store.runScheduled(); await store.refreshAccount(); await store.updateInbox() } }
+            if phase == .active {
+                Task { await store.runScheduled(); await store.refreshAccount(); await store.updateInbox() }
+                if store.prefs.checkPreviews == true { Task { await store.checkUpdate() } }
+            }
             if phase == .background { store.scheduleRefresh() }
         }
         .onChange(of:store.prefs.safe) { _,safe in
             if safe { store.prefs.autoOwner = ""; store.scheduleRefresh() }
+            else { store.prefs.suppressSafeNotice = false }
         }
         #if DEBUG && targetEnvironment(simulator)
         .fullScreenCover(item:$sampleGallery) { selection in GalleryView(selection:selection) }
@@ -360,8 +423,8 @@ struct RootView: View {
     @ViewBuilder func destination(_ route:Route) -> some View {
         switch route {
         case .bar(let name): ForumView(name:name)
-        case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid)
-        case .nested(let tid,let pid,let sub): ThreadView(tid:tid,initialPID:pid,initialSub:sub)
+        case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid).id(route)
+        case .nested(let tid,let pid,let sub): ThreadView(tid:tid,initialPID:pid,initialSub:sub).id(route)
         case .savedThread(let tid,let pid): ThreadView(tid:tid,initialPID:pid,bookmark:true)
         case .profile(let uid): ProfileView(uid:uid)
         case .analysis(let uid): AnalysisView(uid:uid)

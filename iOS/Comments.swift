@@ -6,6 +6,7 @@ struct CommentView: View {
     var highlight = false
     var parent = ""
     var authorOnly = false
+    var immersive = false
     var open:()->Void = {}
     var refresh:()->Void = {}
     var compose:((Draft)->Void)?
@@ -16,60 +17,19 @@ struct CommentView: View {
     @State private var liked:Bool?
     @State private var errorText = ""
     private var isLiked:Bool { liked ?? post.liked }
-    var children:[Comment] { post.children.filter { !store.prefs.blacklist.blocks($0.text,$0.author) } }
+    var children:[Comment] { post.children.filter { store.prefs.blacklist.display($0,nested:true) != .hidden } }
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
-            HStack(spacing:9) {
-                Button {
-                    if post.author.id.number > 0 { store.path.append(.profile(post.author.id)) }
-                } label: {
-                    HStack(spacing:9) {
-                        Avatar(portrait:post.author.portrait)
-                        VStack(alignment:.leading,spacing:4) {
-                            HStack(spacing:5) {
-                                Text(displayName).font(.subheadline.bold()).lineLimit(1)
-                                if !story.author.id.isEmpty && post.author.id == story.author.id { LabelPill(text:"楼主") }
-                                if store.prefs.showLevel && post.author.level > 0 { LabelPill(text:"Lv.\(post.author.level)",color:.orange) }
-                            }
-                            Text(metadata).font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                }.buttonStyle(.plain)
-                Spacer()
-                menu
-            }
+            if !immersive { authorHeader }
             if story.collected && story.mark == post.id {
                 Label("收藏位置",systemImage:"bookmark.fill").font(.caption).foregroundStyle(.tint)
             }
             ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly,postID:post.id))
             if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
-            if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) {
-                VStack(alignment:.leading,spacing:8) {
-                    ForEach(children.prefix(3)) { child in
-                        Button(action:open) {
-                            Text("\(child.author.display)  \(child.text)")
-                        }.buttonStyle(.plain).font(.subheadline).multilineTextAlignment(.leading).lineLimit(3)
-                        let images = child.body.map(\.image).filter { !$0.isEmpty }
-                        if !images.isEmpty && store.prefs.showPictures {
-                            PhotoGrid(links:images,context:GalleryContext(story,authorOnly:authorOnly,postID:child.id)).frame(maxWidth:240)
-                        }
-                    }
-                    Button("查看 \(max(post.count,post.children.count)) 条楼中楼 ›",action:open).font(.subheadline.weight(.medium))
-                }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
-                .background(Color(.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
+            if !immersive {
+                if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) { replies }
+                actions
             }
-            HStack(spacing:18) {
-                Spacer()
-                if store.canWrite {
-                    Button("回复",systemImage:"bubble.left") { reply() }
-                    Button {
-                        vote(false)
-                    } label: {
-                        let diff = isLiked == post.liked ? 0 : (isLiked ? 1 : -1)
-                        Label(max(0,post.likes+diff).brief,systemImage:isLiked ? "hand.thumbsup.fill":"hand.thumbsup")
-                    }.disabled(busy)
-                } else if post.likes > 0 { Label(post.likes.brief,systemImage:"hand.thumbsup").foregroundStyle(.secondary) }
-            }.font(.footnote)
         }
         .padding(16).background(highlight ? store.prefs.accent.opacity(0.09) : Color.clear)
         .sheet(isPresented:$reporting) { ReportView(postID:post.id) }
@@ -82,6 +42,60 @@ struct CommentView: View {
                 }
             }
         }
+    }
+    private var authorHeader:some View {
+        HStack(spacing:9) {
+            Button {
+                if post.author.id.number > 0 { store.path.append(.profile(post.author.id)) }
+            } label: {
+                HStack(spacing:9) {
+                    Avatar(portrait:post.author.portrait)
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack(spacing:5) {
+                            Text(displayName).font(.subheadline.bold()).lineLimit(1)
+                            if !story.author.id.isEmpty && post.author.id == story.author.id { LabelPill(text:"楼主") }
+                            if store.prefs.showLevel && post.author.level > 0 { LabelPill(text:"Lv.\(post.author.level)",color:.orange) }
+                        }
+                        Text(metadata).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }.buttonStyle(.plain)
+            Spacer()
+            menu
+        }
+    }
+    private var replies:some View {
+        VStack(alignment:.leading,spacing:8) {
+            ForEach(children.prefix(3)) { child in
+                if store.prefs.blacklist.display(child,nested:true) == .placeholder {
+                    BlockNotice(text:"这条回复已被屏蔽")
+                } else {
+                    Button(action:open) {
+                        Text("\(child.author.display)  \(child.text)")
+                    }.buttonStyle(.plain).font(.subheadline).multilineTextAlignment(.leading).lineLimit(3)
+                    let images = child.body.map(\.image).filter { !$0.isEmpty }
+                    if !images.isEmpty && store.showPhotos {
+                        PhotoGrid(links:images,context:GalleryContext(story,authorOnly:authorOnly,postID:child.id)).frame(maxWidth:240)
+                    }
+                }
+            }
+            Button("查看 \(max(post.count,post.children.count)) 条楼中楼 ›",action:open).font(.subheadline.weight(.medium))
+        }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+        .background(Color(.secondarySystemBackground),in:RoundedRectangle(cornerRadius:13))
+    }
+    private var actions:some View {
+        HStack(spacing:18) {
+            Spacer()
+            if store.canWrite {
+                Button("回复",systemImage:"bubble.left") { reply() }
+                Button {
+                    vote(false)
+                } label: {
+                    let diff = isLiked == post.liked ? 0 : (isLiked ? 1 : -1)
+                    Label(max(0,post.likes+diff).brief,systemImage:isLiked ? "hand.thumbsup.fill":"hand.thumbsup")
+                }.disabled(busy)
+            } else if post.likes > 0 { Label(post.likes.brief,systemImage:"hand.thumbsup").foregroundStyle(.secondary) }
+        }.font(.footnote)
     }
     var displayName:String {
         let author = post.author
@@ -272,6 +286,8 @@ private struct AnimatedPhoto:UIViewRepresentable {
 
 private struct InlinePhoto:View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var store:Store
+    @Environment(\.colorScheme) private var scheme
     var url:URL?
     @State private var image:UIImage?
     @State private var failed = false
@@ -284,7 +300,8 @@ private struct InlinePhoto:View {
             }
             else if failed { Label("轻触载入原图",systemImage:"photo") }
             else { ProgressView().frame(height:140).frame(maxWidth:.infinity) }
-        }.clipShape(.rect(cornerRadius:12)).task(id:url) {
+        }.brightness(scheme == .dark && store.prefs.darkenImages ? -0.14 : 0)
+        .clipShape(.rect(cornerRadius:12)).task(id:url) {
             image = nil; failed = false
             guard let url else { return }
             do { image = try await Pictures.image(url,size:1200,animate:!reduceMotion) }
@@ -301,6 +318,7 @@ struct SubPostsView:View {
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var children = [Comment]()
+    @State private var revealed = Set<String>()
     @State private var page = 0
     @State private var firstPage = 1
     @State private var retryPage = 1
@@ -323,7 +341,17 @@ struct SubPostsView:View {
                                 .disabled(loading).padding().frame(maxWidth:.infinity)
                         }
                         ForEach(children) { child in
-                            if !store.prefs.blacklist.blocks(child.text,child.author) {
+                            switch store.prefs.blacklist.display(child,nested:true,revealed:revealed.contains(child.id)) {
+                            case .hidden: EmptyView()
+                            case .placeholder:
+                                if store.prefs.blacklist.hidesAuthor(child.author) {
+                                    BlockNotice(text:"这条回复的作者已被屏蔽").padding(.horizontal).id(child.id)
+                                } else {
+                                    Button("这条回复已按关键词折叠，点此查看",systemImage:"eye.slash") {
+                                        revealed.insert(child.id)
+                                    }.font(.footnote).padding().id(child.id)
+                                }
+                            case .visible:
                                 CommentView(post:child,story:story,highlight:child.id == anchor,parent:parent.id,refresh:{ Task { await fetch(1,reset:true) } },compose:compose)
                                     .id(child.id)
                                 Divider()
@@ -364,7 +392,7 @@ struct SubPostsView:View {
             if reset {
                 firstPage = data.current
                 children = data.children
-                missing = !anchor.isEmpty && !children.contains { $0.id == anchor && !store.prefs.blacklist.blocks($0.text,$0.author) }
+                missing = !anchor.isEmpty && !children.contains { $0.id == anchor && store.prefs.blacklist.display($0,nested:true) != .hidden }
             } else { children = (children+data.children).unique() }
             page = data.current
             total = data.children.isEmpty || (!reset && children.count == previous) ? page : data.total

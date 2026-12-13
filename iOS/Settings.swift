@@ -8,6 +8,9 @@ struct SettingsView:View {
         Form {
             Section {
                 Toggle("安全模式",isOn:$store.prefs.safe)
+                if store.prefs.safe && store.prefs.suppressSafeNotice == true {
+                    Button("恢复进帖时的安全提醒") { store.prefs.suppressSafeNotice = false }
+                }
                 if !store.prefs.safe {
                     Toggle("发布前提示风险",isOn:$store.prefs.warn)
                     if store.account != nil { row("编辑资料","pencil",.edit) }
@@ -17,7 +20,7 @@ struct SettingsView:View {
             }
             Section {
                 row("账号管理","person.crop.circle",.accounts)
-                row("屏蔽管理","eye.slash",.filters)
+                row("屏蔽管理","eye.slash",.filters).accessibilityIdentifier("settings.filters")
                 if store.canWrite { row("一键签到与黑名单","calendar",.sign) }
                 NavigationLink("底部导航与首页") { NavigationSettings() }
             }
@@ -30,10 +33,13 @@ struct SettingsView:View {
                     ForEach(names.indices,id:\.self) { i in Text(names[i]).tag(i) }
                 }
                 .disabled(store.prefs.theme?.enabled == true)
-                row("颜色与背景","paintpalette",.theme)
+                row("颜色与背景","paintpalette",.theme).accessibilityIdentifier("settings.theme")
                 row("应用图标","app.dashed",.icons)
                 Toggle("顶栏着色",isOn:$store.prefs.tintedBar)
-                Toggle("双列列表",isOn:$store.prefs.twoColumns)
+                Toggle("帖子双列列表",isOn:$store.prefs.twoColumns)
+                Toggle("进吧多列布局",isOn:Binding(get:{ store.prefs.forumGrid ?? false },set:{ store.prefs.forumGrid = $0 }))
+                Toggle("隐藏吧简介与统计",isOn:Binding(get:{ store.prefs.hideForumIntro ?? false },set:{ store.prefs.hideForumIntro = $0 }))
+                Toggle("抬高帖子底部操作栏",isOn:Binding(get:{ store.prefs.liftReplyBar ?? true },set:{ store.prefs.liftReplyBar = $0 }))
                 Toggle("紧凑模式",isOn:$store.prefs.compact)
                 LabeledContent("正文字号",value:"\(Int((store.prefs.fontScale*100).rounded()))%")
                 Slider(value:$store.prefs.fontScale,in:0.85...1.5,step:0.05)
@@ -70,7 +76,16 @@ struct SettingsView:View {
             }
             Section("发布") {
                 Toggle("保存文字草稿",isOn:$store.prefs.rememberDrafts)
+                Toggle("从「文件」选图",isOn:Binding(get:{ store.prefs.filePicker ?? false },set:{ store.prefs.filePicker = $0 }))
+                Picker("上传图片水印",selection:Binding(get:{ store.prefs.watermark ?? .forum },set:{ store.prefs.watermark = $0 })) {
+                    ForEach(PictureWatermark.allCases,id:\.self) { choice in Text(choice.label).tag(choice) }
+                }
                 Toggle("上传时请求保留原图",isOn:$store.prefs.original)
+                if store.prefs.original {
+                    Toggle("允许上传未处理的原文件",isOn:Binding(get:{ store.prefs.preserveImageFile ?? false },set:{ store.prefs.preserveImageFile = $0 }))
+                    Text("未处理的图片可能包含拍摄位置等信息。仅支持 10 MB 内的 JPEG、PNG 和 GIF，其他图片会转为静态 JPEG。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("添加小尾巴",isOn:$store.prefs.useTail)
                 if store.prefs.useTail { TextField("小尾巴内容",text:$store.prefs.tail,axis:.vertical) }
             }
@@ -206,6 +221,8 @@ struct FiltersView:View {
     var body:some View {
         Form {
             Toggle("启用屏蔽",isOn:$store.prefs.blacklist.enabled)
+            Toggle("完全隐藏已屏蔽内容",isOn:Binding(get:{ store.prefs.blacklist.hideBlockedContent ?? false },set:{ store.prefs.blacklist.hideBlockedContent = $0 }))
+                .disabled(!store.prefs.blacklist.enabled).accessibilityIdentifier("filters.hide")
             Toggle("屏蔽视频帖",isOn:$store.prefs.blockVideos)
             Toggle("首页只推荐已关注的吧",isOn:$store.prefs.onlyFollowing).disabled(store.account == nil)
             Toggle("隐藏置顶帖",isOn:$store.prefs.blacklist.hidePinned)
@@ -265,6 +282,7 @@ struct FiltersView:View {
     }
 }
 struct AboutView:View {
+    @EnvironmentObject private var store:Store
     @State private var license = ""
     var body:some View {
         List {
@@ -275,6 +293,18 @@ struct AboutView:View {
                     Text("iOS 1.9.1 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")").font(.caption)
                     Text("非官方第三方客户端，与百度公司无关。仅供学习交流，禁止商业用途。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.padding(.vertical).frame(maxWidth:.infinity)
+            }
+            Section {
+                Button("检查 iOS 更新",systemImage:"arrow.triangle.2.circlepath") { Task { await store.checkUpdate(manual:true) } }
+                    .disabled(store.checkingUpdate)
+                Toggle("自动检查预览版",isOn:Binding(get:{ store.prefs.checkPreviews == true },set:{ store.prefs.checkPreviews = $0 }))
+                if store.checkingUpdate { ProgressView("检查中") }
+                if let version = store.availableUpdate {
+                    Link("查看 \(version.version) · 构建 \(version.build)",destination:version.page)
+                }
+                if !store.updateMessage.isEmpty { Text(store.updateMessage).font(.footnote).foregroundStyle(.secondary) }
+            } header: { Text("版本更新") } footer: {
+                Text("自动检查默认关闭。开启后会在前台向 GitHub 查询本项目公开发布的 IPA，不发送贴吧账号信息，也不会自动安装。")
             }
             Section("项目") {
                 Link("iOS 源码",destination:URL(string:"https://github.com/Pedrol1908/Tieba")!)

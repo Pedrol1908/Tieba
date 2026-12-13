@@ -2,6 +2,8 @@ import Combine
 import SwiftUI
 import WebKit
 import PhotosUI
+import UniformTypeIdentifiers
+import ImageIO
 
 @MainActor private final class BaiduLogin: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var problem = ""
@@ -96,32 +98,109 @@ struct LoginView:View {
     }
 }
 
+struct ImagePickerButton:View {
+    let title:String, icon:String
+    var limit = 1
+    @Binding var busy:Bool
+    @Binding var message:String
+    let receive:@MainActor (Data) async throws -> Void
+    @EnvironmentObject private var store:Store
+    @State private var importing = false
+    @State private var files = [URL]()
+    @State private var picks = [PhotosPickerItem]()
+    var body:some View {
+        Group {
+            if store.prefs.filePicker == true {
+                Button(title,systemImage:icon) { importing = true }.buttonStyle(.borderless)
+            } else {
+                PhotosPicker(selection:$picks,maxSelectionCount:max(1,limit),selectionBehavior:.ordered,
+                             matching:.images,preferredItemEncoding:.current) { Label(title,systemImage:icon) }
+            }
+        }
+        .disabled(busy || limit < 1)
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.image],allowsMultipleSelection:limit > 1) { result in
+            do {
+                let urls = try result.get()
+                guard urls.count <= limit else { throw Failure("最多还可添加 \(limit) 张图片") }
+                files = urls
+            } catch { message = error.localizedDescription }
+        }
+        .task(id:files) {
+            guard !files.isEmpty else { return }
+            busy = true; message = ""
+            defer { busy = false; files = [] }
+            do {
+                for url in files {
+                    let data = try await Self.contents(of:url)
+                    try Task.checkCancellation()
+                    try await receive(data)
+                }
+            } catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+        .task(id:picks) {
+            guard !picks.isEmpty else { return }
+            busy = true; message = ""
+            defer { busy = false; picks = [] }
+            do {
+                for pick in picks {
+                    guard let data = try await pick.loadTransferable(type:Data.self) else { throw Failure("无法读取所选图片") }
+                    try Task.checkCancellation()
+                    try await receive(data)
+                }
+            } catch { if !Task.isCancelled { message = error.localizedDescription } }
+        }
+    }
+    nonisolated private static func contents(of url:URL) async throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try Data(contentsOf:url,options:.mappedIfSafe)
+    }
+}
+
 private struct Attachment:Identifiable {
     let id = UUID()
     let bytes:Data, width:Int, height:Int
     let preview:UIImage
+    var unchanged = false
     static func sticker(_ item:SavedSticker) throws -> Attachment {
         let data = try Data(contentsOf:item.url)
         guard let ui = UIImage(data:data), let image = ui.cgImage else { throw Failure("无法读取收藏表情") }
         return Attachment(bytes:data,width:image.width,height:image.height,preview:ui)
     }
-    static func decode(_ item:PhotosPickerItem, maximum:Int = 2560) async throws -> Attachment {
-        guard let data = try await item.loadTransferable(type:Data.self),
-              let src = CGImageSourceCreateWithData(data as CFData,nil) else { throw Failure("无法读取所选图片") }
-        let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceThumbnailMaxPixelSize:maximum,kCGImageSourceCreateThumbnailWithTransform:true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw Failure("无法解码所选图片") }
-        let ui = UIImage(cgImage:image)
-        guard let jpeg = ui.jpegData(compressionQuality:0.89) else { throw Failure("无法转换图片") }
-        return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:ui.preparingThumbnail(of:CGSize(width:240,height:240)) ?? ui)
+    static func decode(_ data:Data,maximum:Int = 2560,original:Bool = false,preserve:Bool = false) async throws -> Attachment {
+        guard let src = CGImageSourceCreateWithData(data as CFData,nil) else { throw Failure("无法读取所选图片") }
+        func thumbnail(_ size:Int) throws -> CGImage {
+            let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceThumbnailMaxPixelSize:size,kCGImageSourceCreateThumbnailWithTransform:true]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw Failure("无法解码所选图片") }
+            return image
+        }
+        let limit = PictureUpload.limit(original:original)
+        if original && preserve && data.count <= limit,
+           let type = CGImageSourceGetType(src) as String?,
+           [UTType.jpeg.identifier,UTType.png.identifier,UTType.gif.identifier].contains(type),
+           let properties = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,let height = properties[kCGImagePropertyPixelHeight] as? Int,
+           width > 0 && height > 0 {
+            return Attachment(bytes:data,width:width,height:height,preview:UIImage(cgImage:try thumbnail(240)),unchanged:true)
+        }
+        for size in [maximum,1080] {
+            try Task.checkCancellation()
+            let image = try thumbnail(size)
+            let ui = UIImage(cgImage:image)
+            if let jpeg = ui.jpegData(compressionQuality:0.95),jpeg.count <= limit {
+                return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:ui.preparingThumbnail(of:CGSize(width:240,height:240)) ?? ui)
+            }
+        }
+        throw Failure("图片无法转换到规定大小内")
     }
 }
 
 struct Composer:View {
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var draft:Draft
-    @State private var picks:[PhotosPickerItem] = []
     @State private var attachments:[Attachment] = []
     @State private var working = false
     @State private var decoding = false
@@ -150,9 +229,14 @@ struct Composer:View {
                             if draft.text.isEmpty { Text("写下想说的话…").foregroundStyle(.tertiary).padding(.vertical,8).padding(.horizontal,5).allowsHitTesting(false) }
                         }
                     HStack {
-                        PhotosPicker(selection:$picks,maxSelectionCount:max(1,9-attachments.count),matching:.images) {
-                            Label("图片",systemImage:"photo.on.rectangle")
-                        }.disabled(attachments.count >= 9 || decoding)
+                        ImagePickerButton(title:"图片",icon:"photo.on.rectangle",limit:9-attachments.count,busy:$decoding,message:$problem) { data in
+                            let original = store.prefs.original
+                            let photo = try await Attachment.decode(data,maximum:original ? 4096 : 2560,
+                                original:original,preserve:store.prefs.preserveImageFile == true)
+                            try Task.checkCancellation()
+                            guard attachments.count < 9 else { throw Failure("最多添加 9 张图片") }
+                            attachments.append(photo)
+                        }
                         Button("表情",systemImage:"face.smiling") { emojis.toggle() }.buttonStyle(.borderless)
                         Spacer()
                         Text("\(draft.text.count) 字").font(.caption).foregroundStyle(.secondary)
@@ -165,6 +249,10 @@ struct Composer:View {
                         })
                     }
                     if !attachments.isEmpty {
+                        if attachments.contains(where:\.unchanged) {
+                            Label("包含未处理的原文件，可能保留拍摄位置等信息。",systemImage:"exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         ScrollView(.horizontal) {
                             HStack {
                                 ForEach(attachments) { photo in
@@ -197,17 +285,19 @@ struct Composer:View {
         .confirmationDialog("使用第三方客户端发布可能触发账号限制。确认发布？",isPresented:$confirm,titleVisibility:.visible) {
             Button("确认发布") { send() }
         }
-        .task(id:picks) {
-            guard !picks.isEmpty else { return }
-            decoding = true
-            defer { decoding = false; picks = [] }
+        .task(id:draft) {
             do {
-                for item in picks.prefix(max(0,9-attachments.count)) {
-                    attachments.append(try await Attachment.decode(item,maximum:store.prefs.original ? 4096 : 2560))
-                }
-            } catch { problem = error.localizedDescription }
+                try await Task.sleep(for:.milliseconds(500))
+                try Task.checkCancellation()
+                saveText()
+            } catch {}
         }
-        .onDisappear { if !sent && store.prefs.rememberDrafts { store.saveDraft(draft) } }
+        .onChange(of:phase) { _,state in if state != .active { saveText() } }
+        .onDisappear { saveText() }
+    }
+    private func saveText() {
+        guard !sent,store.prefs.rememberDrafts,!draft.uid.isEmpty,store.selected == draft.uid else { return }
+        store.saveDraft(draft)
     }
     func insert(_ text:String) {
         if let selection, case let .selection(range) = selection.indices {
@@ -226,20 +316,22 @@ struct Composer:View {
                 let client = store.client
                 var content = draft.text.clean
                 for (i,photo) in attachments.enumerated() {
+                    guard store.canWrite && store.selected == draft.uid else { throw Failure("账号或安全模式已更改，已停止上传") }
                     progress = "正在上传图片 \(i+1)/\(attachments.count)"
-                    content += try await client.upload(photo.bytes,width:photo.width,height:photo.height,bar:draft.bar,original:store.prefs.original)
+                    content += try await client.upload(photo.bytes,width:photo.width,height:photo.height,bar:draft.bar,
+                        original:store.prefs.original,watermark:store.prefs.watermark ?? .forum)
                 }
+                guard store.canWrite && store.selected == draft.uid else { throw Failure("账号或安全模式已更改，已停止发布") }
                 if store.prefs.useTail && !store.prefs.tail.clean.isEmpty { content += "\n" + store.prefs.tail.clean }
                 progress = "正在提交"
                 let id = try await client.publish(draft,content:content)
                 sent = true
                 store.drafts.removeAll { $0.id == draft.id }
-                store.revision += 1
+                guard store.selected == draft.uid else { return }
+                store.published = draft.destination(afterPublishing:id)
                 dismiss()
-                if draft.tid.isEmpty && id.number > 0 { store.path.append(.thread(id,"")) }
-                else { store.alert = "发布成功" }
             } catch {
-                if store.prefs.rememberDrafts { store.saveDraft(draft) }
+                saveText()
                 problem = error.localizedDescription + " 如已提交，请先刷新核对再重试。"
             }
         }
@@ -270,7 +362,6 @@ struct EditView:View {
     @State private var nick = ""
     @State private var intro = ""
     @State private var message = ""
-    @State private var image:PhotosPickerItem?
     @State private var avatar:Attachment?
     @State private var cropping:Attachment?
     @State private var working = false
@@ -286,7 +377,11 @@ struct EditView:View {
                 Text("女").tag(2)
             }
             TextField("个性签名",text:$intro,axis:.vertical).lineLimit(2...5)
-            PhotosPicker(selection:$image,matching:.images) { Label("选择新头像",systemImage:"person.crop.circle") }
+            ImagePickerButton(title:"选择新头像",icon:"person.crop.circle",busy:$decodingAvatar,message:$message) { data in
+                let item = try await Attachment.decode(data,maximum:2048)
+                try Task.checkCancellation()
+                cropping = item
+            }
             if let avatar { Image(uiImage:avatar.preview).resizable().scaledToFill().frame(width:88,height:88).clipShape(Circle()) }
             if !message.isEmpty { Text(message).font(.footnote) }
             Button("保存修改") {
@@ -306,7 +401,7 @@ struct EditView:View {
                         if let avatar, store.canWrite, store.selected == original.id {
                             try await client.uploadAvatar(avatar.bytes)
                             message = message.isEmpty ? "已保存头像" : "已保存资料和头像"
-                            self.avatar = nil; image = nil; store.revision += 1
+                            self.avatar = nil; store.revision += 1
                         }
                         await store.refreshAccount(force:true)
                     } catch { message += " " + error.localizedDescription }
@@ -318,19 +413,8 @@ struct EditView:View {
             do { let p = try await store.client.person(store.selected); nick = p.name; intro = p.intro; sex = p.sex; original = p }
             catch { message = error.localizedDescription }
         }
-        .sheet(item:$cropping,onDismiss:{ image = nil }) { item in
+        .sheet(item:$cropping) { item in
             AvatarEditor(source:item) { avatar = $0 }
-        }
-        .task(id:image) {
-            if let image {
-                decodingAvatar = true
-                defer { decodingAvatar = false }
-                do {
-                    let item = try await Attachment.decode(image,maximum:2048)
-                    try Task.checkCancellation(); cropping = item
-                }
-                catch { message = error.localizedDescription }
-            }
         }
     }
 }
