@@ -327,7 +327,7 @@ struct ForumHub:View {
                 }
             }
         }.scrollDismissesKeyboard(.interactively)
-        .task(id:store.selected) { await load() }.refreshable { await load() }
+        .task(id:"\(store.selected)/\(store.followedRevision)") { await load() }.refreshable { await load() }
         .confirmationDialog("取消关注\(pending?.name.barLabel ?? "")？",
             isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
             titleVisibility:.visible,presenting:pending) { bar in
@@ -385,7 +385,7 @@ struct ForumHub:View {
             guard owner == store.selected else { return }
             request = UUID(); loading = false
             followed.removeAll { $0.id == bar.id }
-            store.revision += 1
+            store.followedRevision += 1
         } catch { if owner == store.selected { store.alert = error.localizedDescription } }
     }
     func go() {

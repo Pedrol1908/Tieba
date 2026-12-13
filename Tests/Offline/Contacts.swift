@@ -66,5 +66,30 @@ extension OfflineRequests {
         await rejected("无法关注") { try await client.follow(member) }
         await rejected { try await client.follow(member) }
         print("PASS: follow and unfollow fields, self and read-only protections, rejected write and no timeout replay")
+        let like = "/c/c/forum/like",unlike = "/c/c/forum/unfavolike"
+        var forum = Bar(Node(["id":"9007199254740993","name":"测试 吧"]))
+        await rejected("贴吧信息不完整") { try await client.likeBar(Bar(name:"缺编号")) }
+        await rejected("安全模式") { try await locked.likeBar(forum) }
+        await rejected { try await guest.likeBar(forum) }
+        await server.prepare([
+            Step(like,ok) {
+                let values = fields($0)
+                precondition(values["fid"] == "9007199254740993" && values["kw"] == "测试 吧" && values["tbs"] == "mock")
+            },
+            Step(unlike,ok) {
+                let values = fields($0)
+                precondition(values["fid"] == "9007199254740993" && values["kw"] == "测试 吧" && values["tbs"] == "mock")
+            },
+            Step(unlike,json(["error_code":"0","error":["errno":"12","errmsg":"取消失败"]])),
+            Step(unlike,json(["info":["level_id":5]])),
+            Step(unlike,Data(),status:0)
+        ])
+        try await client.likeBar(forum)
+        forum.liked = true
+        try await client.likeBar(forum)
+        await rejected("12") { try await client.likeBar(forum) }
+        await rejected("成功确认") { try await client.likeBar(forum) }
+        await rejected { try await client.likeBar(forum) }
+        print("PASS: forum follow and unfollow IDs, names, nested errors, missing acknowledgement and no timeout replay")
     }
 }

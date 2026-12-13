@@ -99,7 +99,7 @@
 | GeneralTabList, UserPost | 服务器下发栏目、用户发言。受对应吧和用户的可见性设置限制。 |
 | UserLike, AgreeMe, GetUserInfo | 关注动态、收到的赞、账号资料补全。需要登录，赞通知用构造数据测试翻页。 |
 | AddPost, AddPollPost | 回帖和投票。用本地数据检验请求封装与只读保护，未向真实账号提交。 |
-| ForumGuide, ForumRecommend, GetHistoryForum, GetUserByTiebaUid | 保留定义，当前没有调用。关注的吧使用上游当前的 JSON 入口，访问记录保存在本机。查人按上游 SearchUserViewModel 使用 Profile。 |
+| ForumGuide, ForumRecommend, GetHistoryForum, GetUserByTiebaUid | 保留定义，当前没有调用。HomeViewModel 和 OKSigner 使用 allForumGuideFlow，在 MixedTiebaApiImpl 中分页调用官方 JSON 接口。HomeViewModel 用 HistoryUtil 读取本地访问记录。查人按上游 SearchUserViewModel 使用 Profile，该文件注明旧转换接口已失效。 |
 
 ## AndroidManifest.xml 入口
 
@@ -124,10 +124,12 @@
 | 上游路径 | iOS 处理方式和仍待核对的差异 |
 | --- | --- |
 | `/c/f/forum/forumrecommend` | 有协议定义。在当前 Android 页面中未找到直接使用该推荐接口的调用。iOS「发现更多」列出 8 个固定入口，不能当成来自服务器的推荐。 |
-| `/c/c/forum/unlike` | 使用上游另一条取消关注贴吧的接口 unfavolike，需验证真实回执。 |
+| `/c/c/forum/unlike` | 上游进吧和吧页调用 unlikeForumFlow，MixedTiebaApiImpl 将请求转给官方 unfavolike，与 iOS 一致。真实回执仍待验证。 |
 | `/f`、`/mg/o/getForumHome`、`/mg/o/profile` | 吧页和个人资料走 FrsPage、Profile 等接口。网页分享地址不计为请求调用。 |
 | `/mo/q/apubpost`、`/mo/q/cooluploadpic` | 采用客户端发帖、回帖和图片分块上传。没有网页发布备用通道。 |
 | `/mo/q/hotMessage`、`/mo/q/hotMessage/forum`、`/mo/q/hotMessage/list`、`/mo/q/hotMessage/main`、`/mo/q/hotMessage/thread` | 通过 TopicList 和话题详情页展示热榜与话题内容，未逐一实现旧网页接口。 |
+
+Tools/audit.py 对这 12 条路径的 Retrofit 方法、相关包装方法和 4 个保留的 Protobuf 接口做了静态复查。排除接口及其实现目录后，当前上游 Java 和 Kotlin 源码中匹配到的调用为 HomeViewModel、ForumViewModel 的 unlikeForumFlow 以及 HomeViewModel、OKSigner 的 allForumGuideFlow。它们分别走上述官方取消关注接口和 JSON 关注列表。未发现其他同名直接调用。扫描不覆盖反射和运行时分派，也不能验证登录后的行为。
 
 ## 使用边界
 

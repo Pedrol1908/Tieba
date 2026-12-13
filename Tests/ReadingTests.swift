@@ -56,6 +56,29 @@ func testReadingAndUpload() throws {
     precondition(result.build == 21 && result.page.absoluteString == "https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-21")
     precondition((try? AppRelease.newest(in:Node([]))) == nil)
     print("PASS: update checks use published iOS builds with uploaded IPA assets and a fixed release host")
+    let prefix = "https://github.com/Pedrol1908/Tieba/releases/tag/"
+    func atom(_ rows:[String]) -> Data {
+        let entries = rows.map { "<entry><link rel=\"alternate\" href=\"\($0)\"/></entry>" }.joined()
+        return Data("<feed xmlns=\"http://www.w3.org/2005/Atom\">\(entries)</feed>".utf8)
+    }
+    let list = atom([prefix+"ios-v1.9.1-9",prefix+"ios-v1.9.1-21",prefix+"ios-v1.9.1-0042",
+                     "https://example.org/ios-v9.9.9-100",prefix+"ios-v1.9.1-88?t=x",prefix+"ios-v1.9.1-20"])
+    let selected = try AppRelease.candidate(in:list)
+    precondition(selected == result)
+    for bad in [atom([]),Data("<feed><entry>".utf8),Data("<!DOCTYPE x><feed/>".utf8),Data(repeating:32,count:524289),
+                atom([prefix+"ios-v1.9.invalid-30"]),atom([prefix+"ios-v1.9.1-22/path"])] {
+        precondition((try? AppRelease.candidate(in:bad)) == nil)
+    }
+    func asset(_ code:Int,_ location:String) -> Bool {
+        let r = HTTPURLResponse(url:result.page,statusCode:code,httpVersion:"HTTP/1.1",headerFields:["Location":location])!
+        return AppRelease.confirmsAsset(r)
+    }
+    let cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/12/a"
+    precondition(asset(302,cdn) && !asset(403,cdn) && !asset(200,cdn))
+    precondition(!asset(307,"https://example.com/github-production-release-asset/12/a"))
+    precondition(!asset(302,cdn.replacingOccurrences(of:"https://",with:"http://")))
+    precondition(!asset(302,cdn.replacingOccurrences(of:".com/",with:".com.example.org/")))
+    print("PASS: GitHub release feed, exact tags, public IPA confirmation and unrelated redirects")
     precondition(Draft(bar:"苹果").destination(afterPublishing:"42") == .thread("42","",""))
     precondition(Draft(tid:"42").destination(afterPublishing:"72") == .thread("42","72",""))
     precondition(Draft(tid:"42",pid:"72").destination(afterPublishing:"73") == .thread("42","72","73"))

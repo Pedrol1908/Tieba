@@ -33,4 +33,17 @@ func testNavigationAndImages() {
     let segment = Segment(Node(["type":3,"originSrc":large,"cdnSrc":small]))
     precondition(segment.image == large && segment.preview == small)
     print("PASS: 64 bottom bar combinations, tab fallback, home sections and Wi-Fi image policies")
+    let filter = RecommendationScope(owner:"41",enabled:true,revision:1)!
+    precondition(RecommendationScope(owner:nil,enabled:true,revision:1) == nil)
+    precondition(RecommendationScope(owner:"41",enabled:false,revision:1) == nil)
+    precondition(RecommendationScope(owner:"42",enabled:true,revision:1) != filter)
+    precondition(RecommendationScope(owner:"41",enabled:true,revision:2) != filter)
+    let renamed = Story(Node(["forumId":"9007199254740993","forumName":"新名称"]))
+    let unrelated = Story(Node(["forumId":"99","forumName":"新名称"]))
+    let nested = Story(Node(["forumId":"0","forumInfo":["id":"9007199254740993"]] as Object))
+    let ids:Set<String> = ["9007199254740993"]
+    precondition(filter.permits(renamed,followed:ids) && filter.permits(nested,followed:ids))
+    precondition(!filter.permits(renamed,followed:[]) && !filter.permits(unrelated,followed:ids))
+    precondition(!filter.permits(Story(),followed:["","0"]))
+    print("PASS: scoped recommendations use forum IDs, isolate owners, refresh on follow changes and hide unknown forums")
 }

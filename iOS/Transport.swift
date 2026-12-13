@@ -3,37 +3,120 @@ import CryptoKit
 
 struct AppRelease:Equatable {
     let version:String, build:Int, page:URL
+    private static let root = "https://github.com/Pedrol1908/Tieba/releases"
     static var currentBuild:Int { (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?.number ?? 0 }
+    private static func parse(_ tag:String) -> AppRelease? {
+        let fields = tag.split(separator:"-",omittingEmptySubsequences:false)
+        guard fields.count == 3, fields[0] == "ios", fields[1].hasPrefix("v"),
+              let build = Int(fields[2]),build > 0,String(build) == String(fields[2]) else { return nil }
+        let version = String(fields[1].dropFirst())
+        let digits = version.split(separator:".",omittingEmptySubsequences:false)
+        guard digits.count == 3,digits.allSatisfy({ Int($0) != nil && $0.allSatisfy(\.isNumber) }),
+              let page = URL(string:root+"/tag/"+tag) else { return nil }
+        return AppRelease(version:version,build:build,page:page)
+    }
     static func newest(in data:Node) throws -> AppRelease {
         let releases:[AppRelease] = data.list.compactMap { row in
-            let tag = row["tag_name"].value
-            let fields = tag.split(separator:"-",omittingEmptySubsequences:false)
-            guard !row["draft"].yes,fields.count == 3,fields[0] == "ios",fields[1].hasPrefix("v"),
-                  let build = Int(fields[2]),build > 0,String(build) == String(fields[2]) else { return nil }
-            let version = String(fields[1].dropFirst())
-            let digits = version.split(separator:".",omittingEmptySubsequences:false)
-            guard digits.count == 3,digits.allSatisfy({ Int($0) != nil && $0.allSatisfy(\.isNumber) }),
-                  row["assets"].list.contains(where:{ $0["name"].value == "Tieba-unsigned.ipa" && $0["state"].value == "uploaded" }),
-                  let page = URL(string:"https://github.com/Pedrol1908/Tieba/releases/tag/" + tag) else { return nil }
-            return AppRelease(version:version,build:build,page:page)
+            guard !row["draft"].yes,row["assets"].list.contains(where:{
+                $0["name"].value == "Tieba-unsigned.ipa" && $0["state"].value == "uploaded"
+            }) else { return nil }
+            return parse(row["tag_name"].value)
         }
         guard let latest = releases.max(by:{ $0.build < $1.build }) else { throw Failure("没有找到包含 IPA 的 iOS 发行版") }
         return latest
     }
-    static func check() async throws -> AppRelease {
+    private final class Entries:NSObject,XMLParserDelegate {
+        var path = [String]()
+        var links = [String]()
+        func parser(_ parser:XMLParser,didStartElement name:String,namespaceURI:String?,
+                    qualifiedName:String?,attributes attrs:[String:String] = [:]) {
+            guard path.count < 32 else { parser.abortParsing(); return }
+            path.append(name)
+            if path == ["feed","entry","link"],attrs["rel"] == "alternate",let url = attrs["href"] {
+                links.append(url)
+            }
+        }
+        func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?) {
+            if !path.isEmpty { path.removeLast() }
+        }
+    }
+    static func candidate(in feed:Data) throws -> AppRelease {
+        let error = Failure("未能读取 GitHub 公开发布订阅。")
+        guard feed.count <= 512*1024,!feed.contains(0),let text = String(data:feed,encoding:.utf8),
+              !text.contains("<!DOCTYPE"),!text.contains("<!ENTITY") else { throw error }
+        let parser = XMLParser(data:feed), entries = Entries()
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = entries
+        guard parser.parse(),entries.path.isEmpty else { throw error }
+        let prefix = root+"/tag/"
+        let versions = entries.links.compactMap { link -> AppRelease? in
+            guard link.hasPrefix(prefix),let release = parse(String(link.dropFirst(prefix.count))),
+                  link == release.page.absoluteString else { return nil }
+            return release
+        }
+        guard let latest = versions.max(by:{ $0.build < $1.build }) else { throw error }
+        return latest
+    }
+    static func confirmsAsset(_ response:HTTPURLResponse) -> Bool {
+        if response.statusCode == 200 {
+            return response.expectedContentLength > 0 && response.mimeType == "application/octet-stream"
+        }
+        guard [302,307].contains(response.statusCode),let target = response.value(forHTTPHeaderField:"Location"),
+              let url = URL(string:target),url.scheme == "https",url.user == nil,url.password == nil,url.port == nil
+        else { return false }
+        return url.host == "release-assets.githubusercontent.com" && url.path.hasPrefix("/github-production-release-asset/")
+    }
+    private static func session() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
+        config.urlCache = nil
         config.timeoutIntervalForResource = 15
-        let session = URLSession(configuration:config,delegate:NoRedirects(),delegateQueue:nil)
+        return URLSession(configuration:config,delegate:NoRedirects(),delegateQueue:nil)
+    }
+    private static func read(_ request:URLRequest,using session:URLSession) async throws -> (Data,URLResponse) {
+        try Task.checkCancellation()
+        #if OFFLINE_TRANSPORT
+        return try await FixtureServer.shared.receive(request)
+        #else
+        return try await session.data(for:request)
+        #endif
+    }
+    static func fromFeed() async throws -> AppRelease {
+        let session = Self.session()
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url:URL(string:root+".atom")!)
+        request.setValue("TiebaLite-iOS",forHTTPHeaderField:"User-Agent")
+        let (data,response) = try await read(request,using:session)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure("GitHub 公开发布订阅暂不可用。") }
+        let release = try candidate(in:data)
+        try Task.checkCancellation()
+        // Only verify the fixed public asset name. Never follow, save or log the signed redirect.
+        let tag = release.page.lastPathComponent
+        var head = URLRequest(url:URL(string:root+"/download/"+tag+"/Tieba-unsigned.ipa")!)
+        head.httpMethod = "HEAD"
+        head.setValue("TiebaLite-iOS",forHTTPHeaderField:"User-Agent")
+        let (_,asset) = try await read(head,using:session)
+        guard let meta = asset as? HTTPURLResponse,confirmsAsset(meta) else { throw Failure("未能确认 iOS 发行版的 IPA 文件。") }
+        return release
+    }
+    static func check(reportStatus:((Int)->Void)? = nil) async throws -> AppRelease {
+        let session = Self.session()
         defer { session.finishTasksAndInvalidate() }
         let url = URL(string:"https://api.github.com/repos/Pedrol1908/Tieba/releases?per_page=20")!
         var request = URLRequest(url:url)
         request.setValue("TiebaLite-iOS",forHTTPHeaderField:"User-Agent")
         request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
-        let (data,response) = try await session.data(for:request)
+        let (data,response) = try await read(request,using:session)
         guard let http = response as? HTTPURLResponse else { throw Failure("未收到 GitHub 的版本信息。") }
+        reportStatus?(http.statusCode)
         guard http.statusCode == 200 else {
+            if [403,429,500,502,503,504].contains(http.statusCode) {
+                try Task.checkCancellation()
+                if let latest = try? await fromFeed() { return latest }
+                try Task.checkCancellation()
+            }
             throw Failure("GitHub 版本检查失败（HTTP \(http.statusCode)）。请稍后重试或打开「版本与更新」。")
         }
         guard data.count < 4 * 1024 * 1024 else { throw Failure("版本信息过大，请打开「版本与更新」。") }
@@ -452,6 +535,7 @@ extension Client {
         return points > 0 ? "已签到 · 经验 +\(points)" : "已签到"
     }
     func likeBar(_ bar:Bar) async throws {
+        guard bar.id.number > 0,!bar.name.clean.isEmpty else { throw Failure("贴吧信息不完整，请刷新后再试。") }
         _ = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
     }
     func follow(_ user:Member) async throws {

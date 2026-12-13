@@ -436,6 +436,19 @@ struct SavedLocation:Hashable {
     var canJump:Bool { updated && !latest.isEmpty && latest != mark }
 }
 
+/// The Android personalized feed checks FollowedForumsCache by forum ID, never display name.
+struct RecommendationScope:Hashable {
+    let owner:String
+    let revision:Int
+    init?(owner:String?,enabled:Bool,revision:Int) {
+        guard enabled,let owner,owner.number > 0 else { return nil }
+        self.owner = owner; self.revision = revision
+    }
+    func permits(_ story:Story,followed:Set<String>) -> Bool {
+        story.fid.number > 0 && followed.contains(story.fid)
+    }
+}
+
 struct Story: Identifiable {
     var saved:SavedLocation?
     var reasons:[DislikeReason] = []
@@ -460,7 +473,8 @@ struct Story: Identifiable {
             let parent = n.text("post_id","pid","postId")
             if parent.number > 0 && parent != pid { parentID = parent; subID = pid }
         }
-        fid = n.text("forumId","forum_id").or(n["forumInfo"]["id"].value)
+        fid = n.text("forumId","forum_id","fid")
+        if fid.number <= 0 { fid = n["forumInfo"].text("id","forumId").or(n["forum_info"].text("id","forum_id")) }
         bar = n.text("forumName","forum_name","fname").or(n["forumInfo"].text("name","forum_name")).or(n["forum_info"].text("forum_name","name")).or(forum)
         title = n.text("title").or(main["title"].value).plain.clean
         let content = n["content"].list.flatMap { $0["post_content"].list.isEmpty ? [$0] : $0["post_content"].list }

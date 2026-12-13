@@ -113,6 +113,7 @@ enum Local {
     var published:(destination:EntryPoint,experience:Int)?
     @Published var alert = ""
     @Published var revision = 0
+    @Published var followedRevision = 0
     @Published var inbox = InboxCounts()
     var unread:Int { inbox.total }
     private var inboxRequest = UUID()
@@ -488,7 +489,15 @@ struct RootView: View {
     }
     @ViewBuilder func root(_ tab: SectionTab) -> some View {
         switch tab {
-        case .home: HomeView()
+        case .home:
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "collapsed-gallery" {
+                let urls = Emote.catalog.compactMap { $0.sources.first?.absoluteString }
+                PhotoGrid(links:Array(urls.prefix(2)),collapsed:true)
+            } else { HomeView() }
+            #else
+            HomeView()
+            #endif
         case .forums: ForumHub()
         case .lookup: LookupView()
         case .messages: MessagesView()

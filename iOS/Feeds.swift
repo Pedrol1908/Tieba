@@ -32,7 +32,10 @@ struct HomeView: View {
     }
     @ViewBuilder private func content(_ section:HomeSection) -> some View {
         switch section {
-        case .recommended: FeedView(feed:.recommended,section:section)
+        case .recommended:
+            let scope = RecommendationScope(owner:store.account?.id,
+                enabled:store.prefs.onlyFollowing && store.prefs.blacklist.enabled,revision:store.followedRevision)
+            FeedView(feed:.recommended,section:section,scope:scope).id(scope)
         case .topics: TopicsView(embedded:true)
         case .hot: FeedView(feed:.hot("1"),section:section)
         case .following: FeedView(feed:.following,section:section)
@@ -141,6 +144,7 @@ struct ForumView: View {
                     try await client.likeBar(current)
                     guard store.writeSession == session else { return }
                     current.liked.toggle()
+                    store.followedRevision += 1
                 }
                 bar = current
             } catch { if store.writeSession == session { store.alert = error.localizedDescription } }
@@ -153,6 +157,7 @@ struct FeedView: View {
     var header:Bar?
     var onBatch:((Batch)->Void)?
     var section:HomeSection?
+    var scope:RecommendationScope?
     @EnvironmentObject var store:Store
     @State private var rows:[Story] = []
     @State private var feedback:Story?
@@ -166,7 +171,7 @@ struct FeedView: View {
     @State private var hotTabs:[Node] = []
     @State private var hotCode = ""
     @State private var count = 0
-    @State private var following:Set<String>?
+    @State private var following = Set<String>()
     @State private var lastRevision:Int?
     @State private var position = ScrollPosition(edge:.top)
     var isHome: Bool {
@@ -181,7 +186,7 @@ struct FeedView: View {
         let read = rules.enabled && rules.hideRead && isHome ? Set(store.visits.map(\.tid)) : []
         return rows.compactMap { s in
             if rules.enabled && store.prefs.blockVideos && !s.video.isEmpty { return nil }
-            if rules.enabled && store.prefs.onlyFollowing && feed == .recommended, let following, !following.contains(s.bar) { return nil }
+            if let scope,!scope.permits(s,followed:following) { return nil }
             let display = rules.display(s)
             guard display != .hidden && !read.contains(s.tid) else { return nil }
             return FeedItem(story:s,blocked:display == .placeholder)
@@ -303,15 +308,19 @@ struct FeedView: View {
         defer { if token == id { loading = false } }
         let start = reset ? Cursor() : cursor
         do {
-            if reset && store.prefs.onlyFollowing && store.prefs.blacklist.enabled && feed == .recommended && store.account != nil {
-                let forums = try await store.client.allBars()
+            let client = store.client
+            if let scope,scope.owner != client.account?.id { return }
+            if reset,let scope {
+                let forums = try await client.allBars()
                 try Task.checkCancellation()
-                following = Set(forums.map(\.name))
+                guard token == id,scope.owner == store.selected,scope.revision == store.followedRevision else { return }
+                following = Set(forums.map(\.id))
                 if forums.isEmpty { throw Failure("请先关注贴吧，或在屏蔽管理中关闭只推荐已关注的吧。") }
             }
-            let response = try await store.client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
+            let response = try await client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
             try Task.checkCancellation()
-            guard token == id else { return }
+            guard token == id,client.account?.id == store.account?.id else { return }
+            if let scope,scope.revision != store.followedRevision { return }
             let updated = reset ? response.stories : (rows + response.stories).unique()
             cursor = response.next
             if !reset && updated.count == rows.count && cursor.pending.isEmpty && feed != .messages(2) { cursor.hasMore = false }
@@ -426,12 +435,17 @@ struct StoryCard: View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(story.saved?.deleted == true).accessibilityIdentifier("story.open." + story.tid)
-            if store.prefs.showPictures && !store.prefs.compact && store.prefs.collapseMedia != true {
+            if store.prefs.showPictures && !store.prefs.compact {
                 if let url = story.video.secureURL {
-                    PlayerView(url:url)
+                    if store.prefs.collapseMedia == true {
+                        Label("视频",systemImage:"play.rectangle").font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        PlayerView(url:url)
+                    }
                 } else if !story.pictures.isEmpty {
                     PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails,
-                              context:GalleryContext(story,fromList:true),previews:story.previews)
+                              context:GalleryContext(story,fromList:true),previews:story.previews,
+                              collapsed:store.prefs.collapseMedia == true)
                 }
             }
             HStack(spacing:dual ? 10 : 22) {

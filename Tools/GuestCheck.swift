@@ -178,9 +178,20 @@ import Foundation
             let config = try await guest.syncedConfiguration()
             return config.id.isEmpty ? 0 : 1
         }
+        var usedFeed = false
         await check("Published iOS releases") {
-            let version = try await AppRelease.check()
+            let version = try await AppRelease.check { status in
+                print("UPDATE GitHub REST status",status)
+                usedFeed = status != 200
+            }
+            print("UPDATE verified build",version.build,"using feed",usedFeed)
             return version.build > 0 ? 1 : 0
+        }
+        if !usedFeed {
+            await check("GitHub release feed and IPA availability") {
+                let version = try await AppRelease.fromFeed()
+                return version.build
+            }
         }
         await check("Recommended wallpapers") {
             let library = WallpaperLibrary.shared

@@ -19,6 +19,21 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testCollapsedGalleryOpensAndReturns() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "collapsed-gallery"
+        app.launch()
+        let open = element(app,"photos.openCollapsed")
+        tap(open)
+        let counter = element(app,"gallery.position")
+        XCTAssertTrue(counter.waitForExistence(timeout:15))
+        XCTAssertTrue(counter.label.contains("1 / 2"))
+        tap(element(app,"gallery.close"))
+        XCTAssertTrue(counter.waitForNonExistence(timeout:10))
+        XCTAssertTrue(open.waitForExistence(timeout:10))
+    }
     func testComposerPhotosEmotesAndGuestGuard() {
         continueAfterFailure = false
         let app = XCUIApplication()

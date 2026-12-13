@@ -82,6 +82,40 @@ assert Counter(listed) == Counter(other), (other-set(listed),set(listed)-other)
 assert form_paths-requests == {'/dc/common/tbs'}
 print('Non-protobuf Android GET/POST paths:',len(requests),'unique,',len(nonproto),'form/web,',
       len(protobuf),'used via protobuf,',len(static_files),'static directory,',len(other),'different or unused')
+# Check direct references to the remaining endpoints and MixedTiebaApiImpl wrappers.
+# A source scan cannot rule out reflection, external plugins or dynamic dispatch.
+legacy = {}
+for path in (base/'api/retrofit/interfaces').glob('*.kt'):
+    if path.name == 'OfficialProtobufTiebaApi.kt':
+        continue
+    for url,method in re.findall(r'@(?:GET|POST)\("([^"]+)"\)(?:(?!@(?:GET|POST)\b).)*?\bfun\s+(\w+)\s*\(',
+                                 path.read_text(encoding='utf8'),re.S):
+        endpoint = urlsplit(url).path
+        if endpoint in other:
+            legacy.setdefault(endpoint,set()).add(method)
+assert set(legacy)==other, set(legacy)^other
+mixed=(base/'api/interfaces/impls/MixedTiebaApiImpl.kt').read_text(encoding='utf8')
+wrappers={name for name in re.findall(r'\boverride fun (\w+)\(',mixed)
+          if name in {'webForumPage','webForumPageAsync','forumHomeAsync','forumGuideNewFlow',
+                      'forumRecommendNewFlow','getHistoryForumFlow','getUserByTiebaUidFlow'}}
+assert len(wrappers)==7, wrappers
+watched=set.union(*legacy.values()) | wrappers | {'allForumGuideFlow','forumGuideFlow','unfavolike'}
+hits={}
+for path in (android/'java').rglob('*'):
+    if path.suffix not in {'.kt','.java'} or (base/'api/interfaces') in path.parents or (base/'api/retrofit/interfaces') in path.parents:
+        continue
+    source=path.read_text(encoding='utf8')
+    for name in watched.intersection(re.findall(r'\b(\w+)\s*\(',source)):
+        hits.setdefault(name,set()).add(path.name)
+assert hits == {'unlikeForumFlow':{'HomeViewModel.kt','ForumViewModel.kt'},
+                'allForumGuideFlow':{'HomeViewModel.kt','OKSigner.kt'}}, hits
+def implementation(name):
+    return mixed.split('override fun '+name+'(',1)[1].split('override fun ',1)[0]
+assert 'OFFICIAL_TIEBA_API.unfavolike(' in implementation('unlikeForumFlow')
+assert 'OFFICIAL_TIEBA_API.forumGuideFlow(' in implementation('forumGuideFlow')
+assert 'forumGuideFlow(' in implementation('allForumGuideFlow')
+assert '"/c/c/forum/unfavolike"' in swift and '"/c/f/forum/forumGuide"' in swift
+print('Checked',len(legacy),'other paths and',len(retained),'retained RPCs for direct references outside API definitions')
 for endpoint in routes.values():
     for key in ('request','response'):
         assert endpoint[key] in data['messages'], endpoint

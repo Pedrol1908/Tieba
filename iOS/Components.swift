@@ -203,14 +203,16 @@ struct PhotoGrid: View {
     var maximum = 3
     var context:GalleryContext?
     var previews:[String:String] = [:]
+    var collapsed = false
     @EnvironmentObject private var store:Store
     @State private var selection:GallerySelection?
     var body: some View {
         let n = min(links.count,maximum)
-        if n > 0 && !store.showPhotos {
+        if n > 0 && (collapsed || !store.showPhotos) {
             Button("查看 \(links.count) 张图片",systemImage:"photo.on.rectangle") {
                 selection = GallerySelection(links:links,index:0,context:context)
             }.buttonStyle(.borderless)
+            .accessibilityIdentifier("photos.openCollapsed")
             .fullScreenCover(item:$selection) { selection in GalleryView(selection:selection) }
         } else if n > 0 {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:min(n,3)),spacing:4) {
@@ -318,8 +320,11 @@ struct GalleryView: View {
         }.safeAreaInset(edge:.top) {
             HStack {
                 Button("关闭",systemImage:"xmark") { dismiss() }.labelStyle(.iconOnly)
+                    .accessibilityIdentifier("gallery.close")
                 Spacer()
-                if let current { Text("\(current.position) / \(album.total)").monospacedDigit() }
+                if let current {
+                    Text("\(current.position) / \(album.total)").monospacedDigit().accessibilityIdentifier("gallery.position")
+                }
                 Spacer()
                 if let url = current?.original {
                     Button("收藏表情",systemImage:"face.smiling") {

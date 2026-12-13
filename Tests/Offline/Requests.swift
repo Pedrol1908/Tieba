@@ -5,8 +5,11 @@ actor FixtureServer {
     static let shared = FixtureServer()
     struct Step {
         let path:String, data:Data, status:Int, host:String
+        let headers:[String:String]?
         let check:(URLRequest) -> Void
-        init(_ path:String,_ data:Data,status:Int = 200,host:String = "c.tieba.baidu.com",check:@escaping (URLRequest)->Void = { _ in }) {
+        init(_ path:String,_ data:Data,status:Int = 200,host:String = "c.tieba.baidu.com",headers:[String:String]? = nil,
+             check:@escaping (URLRequest)->Void = { _ in }) {
+            self.headers = headers
             self.path = path; self.data = data; self.status = status; self.host = host; self.check = check
         }
     }
@@ -23,7 +26,7 @@ actor FixtureServer {
         precondition(url.scheme == "https" && url.host == step.host && url.path == step.path,"Unexpected endpoint \(url.path)")
         step.check(request)
         if step.status == 0 { throw URLError(.timedOut) }
-        return (step.data,HTTPURLResponse(url:url,statusCode:step.status,httpVersion:"HTTP/1.1",headerFields:nil)!)
+        return (step.data,HTTPURLResponse(url:url,statusCode:step.status,httpVersion:"HTTP/1.1",headerFields:step.headers)!)
     }
     func finish() -> Int {
         precondition(remaining.isEmpty)
@@ -240,6 +243,7 @@ actor FixtureServer {
         print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
         try await testSigning(client:client,locked:locked,guest:guest)
         try await testContacts(client:client,locked:locked,guest:guest)
+        try await testReleaseFallback()
         let total = await server.finish()
         print("PASS: \(total) offline transport responses, no real requests")
     }
