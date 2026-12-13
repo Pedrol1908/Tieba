@@ -1,5 +1,28 @@
 import Foundation
 
+/// Static reading surfaces from app/src/main/res/values/colors.xml.
+enum NightPalette:String,CaseIterable,Codable {
+    case blue = "blue_dark", grey = "grey_dark", black = "amoled_dark"
+    var label:String {
+        switch self {
+        case .blue: "静谧蓝"
+        case .grey: "深邃灰"
+        case .black: "纯黑"
+        }
+    }
+    var colors:(background:Int,card:Int) {
+        switch self {
+        case .blue: (0x17212B,0x202B37)
+        case .grey: (0x202020,0x2A2A2A)
+        case .black: (0x000000,0x101010)
+        }
+    }
+    func sample(card:Bool) -> ThemePalette.Sample {
+        let rgb = card ? colors.card : colors.background
+        return .init(red:Double(rgb >> 16)/255,green:Double(rgb >> 8 & 255)/255,blue:Double(rgb & 255)/255)
+    }
+}
+
 /// The upstream five ranges use the same CIE L* stops. Derive the hue from the
 /// resolved app accent in sRGB because iOS does not expose Android's system palette.
 struct ThemePalette {

@@ -27,6 +27,44 @@ import Foundation
             print("ThreadList",next.stories.count)
             let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
+            if let target = thread.comments.first(where:{ $0.floor > 1 && $0.author.id != thread.story.author.id }) {
+                await check("PbPage by post ID") {
+                    let located = try await guest.thread(story.tid,pid:target.id,page:1,authorOnly:false,order:0)
+                    return located.comments.filter { $0.id == target.id && $0.floor == target.floor }.count
+                }
+                await check("PbPage by floor") {
+                    let located = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0,floor:target.floor)
+                    return located.comments.filter { $0.id == target.id }.count
+                }
+            }
+            await check("PbPage author only") {
+                let filtered = try await guest.thread(story.tid,pid:"",page:1,authorOnly:true,order:0)
+                let uid = filtered.story.author.id
+                guard uid.number > 0 && filtered.comments.allSatisfy({ $0.author.id == uid }) else { return 0 }
+                return filtered.comments.count
+            }
+            if thread.more {
+                await check("PbPage forward") {
+                    let next = try await guest.thread(story.tid,pid:"",page:2,authorOnly:false,order:0,
+                                                      step:.forward(thread.nextID),forumID:thread.story.fid)
+                    let shown = Set(thread.comments.map(\.id))
+                    print("PAGES current",next.page,"total",next.total,"previous",next.previous,"more",next.more)
+                    if let head = next.comments.first {
+                        await check("PbPage back") {
+                            let back = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0,
+                                                              step:.backward(head.id),forumID:thread.story.fid)
+                            return back.comments.filter { shown.contains($0.id) }.count
+                        }
+                    }
+                    return next.comments.filter { !shown.contains($0.id) }.count
+                }
+            }
+            await check("PbPage descending") {
+                let descending = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:1)
+                let numbers = descending.comments.map(\.floor).filter { $0 > 1 }
+                print("DESC current",descending.page,"total",descending.total,"more",descending.more)
+                return numbers == numbers.sorted(by:>) ? numbers.count : 0
+            }
             await check("Photo gallery") {
                 guard let post = thread.comments.first(where:{ $0.body.contains(where:{ $0.image.secureURL != nil }) }),
                       let context = GalleryContext(thread.story,postID:post.id) else { return 0 }

@@ -181,9 +181,12 @@ struct HistoryView:View {
             Picker("历史类型",selection:$index) { Text("帖子").tag(0); Text("贴吧").tag(1); Text("搜索").tag(2) }.pickerStyle(.segmented)
             if index == 0 {
                 ForEach(store.visits.filter { text.isEmpty || ($0.title+$0.bar).localizedCaseInsensitiveContains(text) }) { h in
-                    NavigationLink(value:Route.thread(h.tid,store.prefs.resume ? h.pid : "")) {
+                    NavigationLink(value:store.prefs.resume ? Route.resumed(h.tid,h.pid,h.authorOnly ?? store.prefs.lz) : Route.thread(h.tid,"")) {
                         VStack(alignment:.leading,spacing:6) {
                             Text(h.title).lineLimit(2)
+                            if let floor = h.floor,floor > 0 {
+                                Text("上次读到第 \(floor) 楼" + (h.authorOnly == true ? " · 只看楼主" : "")).font(.caption).foregroundStyle(.tint)
+                            }
                             Text(h.bar.barLabel + " · " + h.at.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
                         }
                     }.swipeActions { Button("删除",role:.destructive) { store.visits.removeAll { $0.tid == h.tid } } }

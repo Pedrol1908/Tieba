@@ -188,7 +188,12 @@ struct Client {
 
     private static func fetch(_ request: URLRequest) async throws -> Data {
         try Task.checkCancellation()
+        #if OFFLINE_TRANSPORT
+        // The standalone regression executable has no network fallback.
+        let (data,response) = try await FixtureServer.shared.receive(request)
+        #else
         let (data, response) = try await session.data(for: request)
+        #endif
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw Failure("网络响应无效") }
         guard (200..<300).contains(http.statusCode) else {
@@ -201,12 +206,19 @@ struct Client {
 
     static func checkedJSON(_ data: Data) throws -> Node {
         guard let root = try? Node(json:data), !root.dict.isEmpty else { throw Failure("服务未返回有效数据，可能需要登录或验证。") }
-        let code = root.text("error_code","no","errno","err_code").or(root["error"].text("errno"))
-        if !code.isEmpty && code != "0" {
+        let codes = [root["error_code"],root["no"],root["errno"],root["err_code"],root["error"]["errno"]]
+        if let code = codes.map(\.value).first(where:{ !$0.isEmpty && $0 != "0" }) {
             let reason = root.text("user_msg","error_msg","error","errmsg","msg").or(root["error"].text("errmsg"))
             throw Failure(reason.or("请求失败") + " (\(code))")
         }
         return root
+    }
+    static func checkChallenge(_ result:Node) throws {
+        for info in [result,result["anti"],result["info"],result["anti_stat"]] {
+            if info["need_vcode"].yes || !info["vcode_pic_url"].value.isEmpty {
+                throw Failure("需要在贴吧官方页面完成验证，请先核对提交结果。")
+            }
+        }
     }
 
     private func basic(_ host: String, _ path: String, version: String, timeout: Double = 14) throws -> URLRequest {
@@ -272,10 +284,15 @@ struct Client {
             }
             let result = try wire.decode(route.response, bytes)
             let err = result["error"]
+            if name == "AddPollPost" && result["data"]["error_code"].int != 0 {
+                let code = result["data"]["error_code"].value
+                throw Failure(result["data"].text("error_msg").or(err.text("user_msg","error_msg")).or("投票未成功") + " (\(code))")
+            }
             if err["error_code"].int != 0 {
                 throw Failure(err.text("user_msg","error_msg").or("贴吧服务错误") + " (\(err["error_code"].value))")
             }
             guard result["data"].present || (!read && err.present) else { throw Failure("没有可显示的数据") }
+            if !read { try Self.checkChallenge(result["data"]) }
             return result["data"]
         }
         throw Failure("无法访问贴吧")
@@ -314,7 +331,7 @@ struct Client {
         if !read && reply.text("error_code","no","errno").isEmpty && !reply["error"]["errno"].present {
             throw Failure("没有收到成功确认，请刷新后核对结果。")
         }
-        if reply["info"]["need_vcode"].yes || reply["anti"]["need_vcode"].yes || reply["need_vcode"].yes { throw Failure("需要在官方页面完成验证。") }
+        try Self.checkChallenge(reply)
         return reply
     }
 
@@ -440,7 +457,14 @@ extension Client {
         _ = try await form("/c/c/user/setUserBlack",["black_uid":uid,"perm_list":limits.parameter])
     }
     func vote(_ story:Story, ids:[String]) async throws {
-        guard !ids.isEmpty else { throw Failure("请选择投票选项") }
+        guard story.tid.number > 0, !ids.isEmpty,Set(ids).count == ids.count,
+              ids.allSatisfy({ UInt64($0) != nil }) else { throw Failure("请选择有效的投票选项") }
+        if let poll = story.ballot {
+            guard poll.accepting(at:Date()), Set(ids).isSubset(of:Set(poll.options.map(\.id))),
+                  poll.multi ? (poll.limit <= 0 || ids.count <= poll.limit) : ids.count == 1 else {
+                throw Failure("投票已结束或选择的选项无效，请刷新后再试。")
+            }
+        }
         _ = try await rpc("AddPollPost",["thread_id":story.tid,"forum_id":story.fid.number,"options":ids.joined(separator:",")])
     }
     static func reaction(_ story:Story, post:String = "", nested:Bool = false, undo:Bool, dislike:Bool = false) -> [String:String] {
@@ -507,6 +531,7 @@ extension Client {
         request.setValue("multipart/form-data; boundary=\(Self.boundary)",forHTTPHeaderField:"Content-Type")
         request.httpBody = Self.multipart(data,token:nil,key:name,fields:values)
         let result = try Self.checkedJSON(await Self.fetch(request))
+        try Self.checkChallenge(result)
         guard result["error_code"].value == "0" else { throw Failure("服务器没有确认图片上传") }
         return result
     }
@@ -567,6 +592,7 @@ extension Client {
         }
         let data = replyFields(draft,content:content)
         let result = try await rpc("AddPost",data)
+        if result["tid"].int > 0 && result["tid"].value != draft.tid { throw Failure("回帖确认的主题编号不符，请先核对结果。") }
         guard result["pid"].value.number > 0 else { throw Failure(result.text("msg","pre_msg").or("回帖未得到确认，请刷新后核对。")) }
         return result["pid"].value
     }

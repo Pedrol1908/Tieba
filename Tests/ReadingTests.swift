@@ -1,6 +1,35 @@
 import Foundation
 
 func testReadingAndUpload() throws {
+    let original = Visit(tid:"11",title:"示例",bar:"苹果",pid:"13",authorOnly:true,floor:4)
+    let savedVisit = try JSONEncoder().encode(original)
+    let readVisit = try JSONDecoder().decode(Visit.self,from:savedVisit)
+    precondition(readVisit.floor == 4 && readVisit.authorOnly == true && readVisit.pid == "13")
+    let oldData = Data(#"{"tid":"11","title":"示例","bar":"苹果","pid":"13","at":0}"#.utf8)
+    let old = try JSONDecoder().decode(Visit.self,from:oldData)
+    precondition(old.authorOnly == nil && old.floor == nil && old.pid == "13")
+    print("PASS: old reading history and persisted floor with author-only filter")
+    let ids = "101,102,103,9007199254740993,invalid,,"
+    let shown:Set<String> = ["101","102","103"]
+    precondition(ThreadStep.nextID(ids,shown:shown,order:0) == "9007199254740993")
+    precondition(ThreadStep.nextID(ids,shown:shown,order:1) == "101")
+    precondition(ThreadStep.nextID("101,102,103",shown:shown,order:2).isEmpty)
+    precondition(ThreadStep.nextPage(1,total:10,order:1) == 9)
+    precondition(ThreadStep.nextPage(1,total:10,order:0) == 2)
+    let wire = try Wire.bundled.get()
+    func query(_ step:ThreadStep,_ pid:String = "") throws -> Node {
+        let type = "tieba.pbPage.PbPageRequestData"
+        return try wire.decode(type,wire.encode(type,step.fields(page:3,pid:pid)))
+    }
+    let deep = try query(.open,"101"), saved = try query(.bookmark,"102")
+    let next = try query(.forward("9007199254740993")), previous = try query(.backward("101"))
+    let latest = try query(.latest("103"))
+    precondition(deep["pid"].int == 101 && deep["pn"].int == 0 && !deep["mark"].yes)
+    precondition(saved["st_type"].value == "store_thread" && saved["mark"].yes)
+    precondition(next["pn"].int == 3 && next["pid"].value == "9007199254740993")
+    precondition(previous["pn"].int == 3 && previous["pid"].int == 101 && previous["back"].yes)
+    precondition(latest["pn"].int == 0 && latest["pid"].int == 103 && latest["last_pid"].int == 103)
+    print("PASS: anchored, saved, backward, forward, reverse and latest thread queries")
     func release(_ tag:String,draft:Bool = false,asset:String = "Tieba-unsigned.ipa") -> Object {
         ["tag_name":tag,"draft":draft,"assets":[["name":asset,"state":"uploaded"]],"html_url":"https://example.org/"]
     }

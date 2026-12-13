@@ -192,7 +192,7 @@ struct FeedView: View {
                             if case .forum(_,let sort,let cid) = feed {
                                 LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
                             }
-                        }.padding().background(.background,in:RoundedRectangle(cornerRadius:18))
+                        }.padding().background { ReadingCard() }
                     }.buttonStyle(.plain).padding(.horizontal,12)
                 }
                 if case .hot = feed { hotHeader }
@@ -412,18 +412,25 @@ struct StoryCard: View {
                               context:GalleryContext(story,fromList:true),previews:story.previews)
                 }
             }
-            Button { openStory() } label: {
-                HStack(spacing:dual ? 10 : 22) {
-                    if !dual && story.views > 0 { Label(story.views.brief,systemImage:"eye") }
-                    Label(story.replies.brief,systemImage:"bubble.left")
-                    Label(story.likes.brief,systemImage:story.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                    Spacer(minLength:0)
-                    if !dual { Image(systemName:"chevron.right").font(.caption2) }
-                }.foregroundStyle(.secondary).font(.caption).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            HStack(spacing:dual ? 10 : 22) {
+                if !dual && story.views > 0 { Label(story.views.brief,systemImage:"eye") }
+                Button {
+                    if story.isReply || bookmark { openStory() }
+                    else { store.path.append(.replies(story.tid)) }
+                } label: {
+                    Label(story.replies.brief,systemImage:"bubble.left").frame(minHeight:32).contentShape(Rectangle())
+                }.accessibilityLabel("查看 \(story.replies) 条回复").accessibilityIdentifier("story.replies." + story.tid)
+                Button { openStory() } label: {
+                    HStack {
+                        Label(story.likes.brief,systemImage:story.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        Spacer(minLength:0)
+                        if !dual { Image(systemName:"chevron.right").font(.caption2) }
+                    }.frame(minHeight:32).contentShape(Rectangle())
+                }
+            }.buttonStyle(.plain).foregroundStyle(.secondary).font(.caption)
         }
         .padding(dual ? 11 : 15)
-        .background(.background,in:RoundedRectangle(cornerRadius:18))
+        .background { ReadingCard() }
         .contextMenu {
             Button("打开帖子",systemImage:"arrow.up.right") { openStory() }
             if let link = story.link.secureURL { ShareLink(item:link) }

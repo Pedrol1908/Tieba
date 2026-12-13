@@ -49,6 +49,25 @@ final class TiebaUITests:XCTestCase {
         tap(element(app,"strip.推荐"))
         XCTAssertTrue(element(app,"strip.推荐").isSelected)
     }
+    func testNightPalettePersists() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "theme"
+        app.launch()
+        let blue = app.segmentedControls.buttons["静谧蓝"]
+        let grey = app.segmentedControls.buttons["深邃灰"]
+        let black = app.segmentedControls.buttons["纯黑"]
+        tap(grey)
+        XCTAssertTrue(grey.isSelected)
+        tap(blue)
+        XCTAssertTrue(blue.isSelected)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(blue.waitForExistence(timeout:25))
+        XCTAssertTrue(blue.isSelected)
+        tap(black)
+        XCTAssertTrue(black.isSelected)
+    }
     func testSettingsSubpagesAndReturnToAccount() {
         let app = launch()
         tap(app.tabBars.buttons["我的"])

@@ -6,7 +6,8 @@ import Network
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
-    case nested(String,String,String), nickname(String), inbox(Int), theme, palette, icons
+    case nested(String,String,String), replies(String), nickname(String), inbox(Int), theme, palette, icons
+    case resumed(String,String,Bool)
     case forumDetails(Bar), edit, drafts, about, myPage
 }
 struct Preferences: Codable {
@@ -278,16 +279,16 @@ enum Local {
         published = nil
         let destination:Route = sub.isEmpty ? .thread(tid,pid) : .nested(tid,pid,sub)
         switch path.last {
-        case let .thread(open,_), let .savedThread(open,_), let .nested(open,_,_):
+        case let .thread(open,_), let .savedThread(open,_), let .nested(open,_,_), let .replies(open), let .resumed(open,_,_):
             if open == tid { path[path.count-1] = destination }
             else { path.append(destination) }
         default: path.append(destination)
         }
         revision += 1
     }
-    func record(_ story:Story, pid:String) {
+    func record(_ story:Story,pid:String,authorOnly:Bool,floor:Int?) {
         guard prefs.history && !prefs.privateHistory else { return }
-        let item = Visit(tid:story.tid,title:story.title,bar:story.bar,pid:pid)
+        let item = Visit(tid:story.tid,title:story.title,bar:story.bar,pid:pid,authorOnly:authorOnly,floor:floor)
         visits = [item] + visits.filter { $0.id != item.id }.prefix(499)
     }
     func remember(_ name:String) {
@@ -305,9 +306,10 @@ enum Local {
         }
     }
     func open(_ story:Story) {
-        let last = prefs.resume ? visits.first { $0.tid == story.tid }?.pid ?? "" : ""
         if !story.subID.isEmpty { path.append(.nested(story.tid,story.parentID,story.subID)) }
-        else { path.append(.thread(story.tid,story.isReply ? story.pid : last)) }
+        else if !story.isReply,prefs.resume,let visit = visits.first(where:{ $0.tid == story.tid }) {
+            path.append(.resumed(story.tid,visit.pid,visit.authorOnly ?? prefs.lz))
+        } else { path.append(.thread(story.tid,story.isReply ? story.pid : "")) }
     }
     func followURL(_ url:URL) -> Bool {
         guard let link = EntryPoint.parse(url) else { return false }
@@ -467,6 +469,8 @@ struct RootView: View {
         switch route {
         case .bar(let name): ForumView(name:name)
         case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid).id(route)
+        case .replies(let tid): ThreadView(tid:tid,initialPID:"",scrollToReplies:true).id(route)
+        case .resumed(let tid,let pid,let lz): ThreadView(tid:tid,initialPID:pid,restoredAuthorOnly:lz).id(route)
         case .nested(let tid,let pid,let sub): ThreadView(tid:tid,initialPID:pid,initialSub:sub).id(route)
         case .savedThread(let tid,let pid): ThreadView(tid:tid,initialPID:pid,bookmark:true)
         case .profile(let uid): ProfileView(uid:uid)

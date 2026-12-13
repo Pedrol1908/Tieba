@@ -78,8 +78,31 @@ struct ThreadResult {
     var story: Story
     var comments: [Comment]
     var page, total: Int
-    var more: Bool
+    var more, previous: Bool
+    var nextID:String
     var notice: String
+}
+
+// A reply being opened and a cursor used for pagination have different pn semantics.
+enum ThreadStep:Equatable {
+    case open, bookmark, forward(String), backward(String), latest(String)
+    static func nextID(_ pids:String,shown:Set<String>,order:Int) -> String {
+        let ids = pids.split(separator:",").map { String($0).clean }.filter { $0.number > 0 }
+        return (order == 1 ? ids.first : ids.last(where:{ !shown.contains($0) })) ?? ""
+    }
+    static func nextPage(_ page:Int,total:Int,order:Int) -> Int {
+        order == 1 ? max(1,total-page) : page+1
+    }
+    func fields(page:Int,pid:String) -> Object {
+        switch self {
+        case .open,.bookmark:
+            return ["pid":pid.number,"pn":pid.number > 0 ? 0 : page,
+                    "st_type":self == .bookmark ? "store_thread" : "","mark":self == .bookmark ? 1 : 0]
+        case .forward(let id): return ["pid":id.number,"pn":page]
+        case .backward(let id): return ["pid":id.number,"pn":page,"back":1]
+        case .latest(let id): return ["pid":id.number,"pn":0,"last_pid":id.number]
+        }
+    }
 }
 
 extension Client {
@@ -209,32 +232,38 @@ extension Client {
         return result
     }
 
-    func thread(_ tid: String, pid: String, page: Int, authorOnly: Bool, order: Int, floor: Int = 0) async throws -> ThreadResult {
+    func thread(_ tid: String, pid: String, page: Int, authorOnly: Bool, order: Int, floor: Int = 0,
+                step:ThreadStep = .open,forumID:String = "") async throws -> ThreadResult {
         guard tid.number > 0 else { throw Failure("帖子编号无效") }
-        var query: Object = ["kz":tid,"pid":pid.number,"pn":pid.number > 0 ? 0 : page,"r":order,"lz":authorOnly ? 1 : 0,
+        var query: Object = ["kz":tid,"r":order,"lz":authorOnly ? 1 : 0,"forum_id":forumID.number,
                              "rn":15,"with_floor":1,"floor_rn":4,"floor_sort_type":1,"q_type":2,"source_type":2,
-                             "st_type":"pb","obj_param1":"10"]
+                             "obj_param1":"10"]
+        query.merge(step.fields(page:page,pid:pid)) { _,new in new }
         if floor > 0 { query["is_jumpfloor"] = 1; query["jumpfloor_num"] = floor }
         let data = try await rpc("PbPage",query)
         let users = Member.index(data)
         var story = Story(data["thread"],users:users)
         guard story.tid.number > 0 || !data["post_list"].list.isEmpty else { throw Failure("帖子已删除，或没有查看权限") }
+        guard story.tid.number == 0 || story.tid.number == tid.number else { throw Failure("返回的主题编号不符，请刷新后再试。") }
         story.tid = tid
         story.bar = data["forum"]["name"].value.or(story.bar)
         story.fid = data["forum"]["id"].value.or(story.fid)
-        var posts = data["post_list"].list.map { Comment($0, users) }
-        if page == 1 && pid.isEmpty && data["first_floor_post"].present && !posts.contains(where: { $0.floor == 1 }) {
-            posts.insert(Comment(data["first_floor_post"],users),at:0)
-        }
-        if let first = posts.first(where: { $0.floor == 1 }) {
+        let rows = data["post_list"].list.map { Comment($0, users) }.filter { $0.id.number > 0 }
+        let nextID = ThreadStep.nextID(data["thread"]["pids"].value,shown:Set(rows.map(\.id)),order:order)
+        var posts = rows.filter { $0.floor != 1 }
+        if let first = rows.first(where: { $0.floor == 1 }) ?? (data["first_floor_post"].present ? Comment(data["first_floor_post"],users) : nil),
+           first.id.number > 0 {
             if story.author.id.isEmpty { story.author = first.author }
             story.pid = first.id
+            if step == .open || step == .bookmark { posts.insert(first,at:0) }
         }
         let meta = data["page"]
         let current = max(1,meta["current_page"].int)
         let total = max(current,meta.text("new_total_page","total_page").number)
         return ThreadResult(story:story,comments:posts.unique(),page:current,total:total,
-                            more:meta["has_more"].yes || current < total,notice:posts.isEmpty ? data["partial_visible_toast"].value : "")
+                            more:meta["has_more"].present ? meta["has_more"].yes : current < total,
+                            previous:meta["has_prev"].present ? meta["has_prev"].yes : (current > 1 && order != 1),
+                            nextID:nextID,notice:posts.isEmpty ? data["partial_visible_toast"].value : "")
     }
 
     func subcomments(_ story: Story, post: String, sub: String, page: Int) async throws -> FloorPage {

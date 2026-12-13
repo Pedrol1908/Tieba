@@ -5,6 +5,8 @@ struct ThreadView:View {
     let initialPID:String
     var bookmark = false
     var initialSub = ""
+    var scrollToReplies = false
+    var restoredAuthorOnly:Bool?
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var story:Story?
@@ -15,10 +17,14 @@ struct ThreadView:View {
     @State private var total = 1
     @State private var order = 0
     @State private var more = false
+    @State private var previous = false
+    @State private var nextID = ""
+    @State private var latestNote = ""
     @State private var authorOnly = false
     @State private var immersive = false
     @State private var loading = false
     @State private var started = false
+    @State private var loadedRevision = ""
     @State private var issue = ""
     @State private var notice = ""
     @State private var target = ""
@@ -45,8 +51,8 @@ struct ThreadView:View {
                 LazyVStack(alignment:.leading,spacing:0) {
                     if let story {
                         header(story).id("top")
-                        if firstPage > 1 {
-                            Button("加载上一页") { Task { await fetch(firstPage-1,prepend:true) } }
+                        if previous {
+                            Button("加载上一页") { Task { await fetch(max(1,firstPage-1),prepend:true) } }
                                 .disabled(loading).frame(maxWidth:.infinity).padding(10)
                         }
                         ForEach(posts) { post in
@@ -64,7 +70,9 @@ struct ThreadView:View {
                             case .visible:
                                 CommentView(post:post,story:story,highlight:post.id == target,authorOnly:authorOnly,immersive:immersive,open:{ show(post) },refresh:{ reload += 1 })
                                     .id(post.id)
-                                    .onAppear { if !loading && post.floor > 0 { active = post.id } }
+                                    .onScrollVisibilityChange(threshold:0.15) { visible in
+                                        if visible && post.floor > 0 { active = post.id }
+                                    }
                                 if !immersive { Divider().padding(.leading,16) }
                             }
                         }
@@ -74,7 +82,16 @@ struct ThreadView:View {
                     } else if !issue.isEmpty {
                         StatusView(message:issue,compact:story != nil,retry:{ Task { await retryAction?() } })
                     } else if more {
-                        MoreButton(key:"\(page)-\(posts.count)") { Task { await fetch(page+1,append:true) } }
+                        MoreButton(key:"\(page)-\(posts.count)") {
+                            Task { await fetch(ThreadStep.nextPage(page,total:total,order:order),append:true) }
+                        }
+                    } else if story != nil,order != 1,posts.last?.id.number ?? 0 > 0 {
+                        VStack(spacing:8) {
+                            if !latestNote.isEmpty { Text(latestNote).font(.footnote).foregroundStyle(.secondary) }
+                            Button("检查新回复",systemImage:"arrow.clockwise") {
+                                Task { await fetch(0,append:true,latest:true) }
+                            }
+                        }.frame(maxWidth:.infinity).padding()
                     } else if story != nil {
                         Text("已到最后一页").font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding()
                     }
@@ -120,14 +137,20 @@ struct ThreadView:View {
             Text("当前仅可浏览。发帖、回复、点赞等操作需要关闭安全模式，使用第三方客户端写入可能触发账号限制。")
         }
         .task(id:"\(store.revision)-\(reload)") {
+            let version = "\(store.revision)-\(reload)"
+            guard loadedRevision != version else { return }
             if !started {
                 started = true
                 order = (bookmark ? store.prefs.bookmarkDescending : store.prefs.descending) ? 1 : 0
-                authorOnly = bookmark ? store.prefs.bookmarkLZ : store.prefs.lz
-                await fetch(1,pid:initialPID,sub:initialSub)
+                let anchored = initialPID.number > 0 || initialSub.number > 0
+                authorOnly = restoredAuthorOnly ?? (bookmark ? store.prefs.bookmarkLZ : (!anchored && store.prefs.lz))
+            }
+            if story == nil {
+                await fetch(1,pid:initialPID,sub:initialSub,first:true)
             } else { await fetch(page,pid:active) }
+            if !Task.isCancelled && story != nil && issue.isEmpty { loadedRevision = version }
         }
-        .onDisappear { if let story { store.record(story,pid:active.or(target)) } }
+        .onDisappear { if let story { record(story) } }
         .sheet(item:$selection,onDismiss:{
             if let pendingDraft {
                 self.pendingDraft = nil
@@ -153,6 +176,10 @@ struct ThreadView:View {
                 }
             }
         }
+    }
+    private func record(_ story:Story) {
+        let pid = active.or(target)
+        store.record(story,pid:pid,authorOnly:authorOnly,floor:posts.first(where:{ $0.id == pid })?.floor)
     }
     private func openOfficial() {
         guard tid.number > 0 else { return }
@@ -256,33 +283,57 @@ struct ThreadView:View {
         }
         selection = Selection(post:post,anchor:sub)
     }
-    func fetch(_ pn:Int,pid:String = "",sub:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false) async {
+    func fetch(_ pn:Int,pid:String = "",sub:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false,
+               latest:Bool = false,first:Bool = false) async {
         if loading && (append || prepend) { return }
         let token = UUID()
         requestID = token; loading = true; issue = ""; retryAction = nil
         defer { if token == requestID { loading = false } }
         do {
-            let response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,floor:floor)
+            let step:ThreadStep
+            if latest { step = .latest(posts.last?.id ?? "") }
+            else if append { step = .forward(nextID) }
+            else if prepend { step = .backward(posts.first(where:{ $0.floor != 1 })?.id ?? "") }
+            else { step = first && bookmark ? .bookmark : .open }
+            let response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,floor:floor,
+                                                         step:step,forumID:story?.fid ?? "")
             try Task.checkCancellation()
             guard token == requestID else { return }
+            latestNote = ""
             if prepend {
-                posts = (response.comments+posts).unique()
+                let oldCount = posts.count
+                let head = posts.filter { $0.floor == 1 }
+                posts = (head + response.comments + posts).unique()
+                previous = response.previous && oldCount < posts.count
                 firstPage = response.page
                 return
             }
             let oldCount = posts.count
-            if append { posts = (posts+response.comments).unique() }
+            if append {
+                posts = (posts+response.comments).unique()
+                if latest {
+                    let added = posts.count - oldCount
+                    latestNote = added == 0 ? "暂无新回复" : "已加载 \(added) 条新回复"
+                    if added == 0 { return }
+                }
+            }
             else {
                 posts = response.comments
                 firstPage = response.page
+                previous = response.previous
                 story = response.story
                 active = ""; target = ""
             }
+            nextID = response.nextID
             page = response.page
             total = response.total
             more = response.more && (!append || posts.count > oldCount)
             notice = response.notice
-            if sub.number > 0 {
+            if first && scrollToReplies {
+                if let focus = posts.first(where:{ $0.floor != 1 && store.prefs.blacklist.display($0) == .visible }) {
+                    target = focus.id; active = focus.id
+                } else { notice = "这一页暂无可见回复。" }
+            } else if sub.number > 0 {
                 var parent = posts.first { $0.id == pid || $0.children.contains(where: { $0.id == sub }) }
                 if parent == nil {
                     let fallback = try? await store.client.subcomments(response.story,post:"",sub:sub,page:1)
@@ -301,11 +352,11 @@ struct ThreadView:View {
                     target = parent.id; active = parent.id; show(parent,sub:pid)
                 } else { notice = "已载入附近的楼层，目标回复可能不可见。" }
             }
-            if !append { store.record(response.story,pid:active) }
+            if !append { record(response.story) }
         } catch {
             if !Task.isCancelled && token == requestID {
                 issue = error.localizedDescription
-                retryAction = { await fetch(pn,pid:pid,sub:sub,floor:floor,append:append,prepend:prepend) }
+                retryAction = { await fetch(pn,pid:pid,sub:sub,floor:floor,append:append,prepend:prepend,latest:latest,first:first) }
             }
         }
     }

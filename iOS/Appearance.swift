@@ -7,6 +7,7 @@ struct ThemeOptions:Codable {
     var red = 0.1, green = 0.45, blue = 0.74
     var opacity = 0.32, blur = 6.0
     var enabled = false, usePicture = false
+    var night:NightPalette?
     var color:Color { Color(red:red,green:green,blue:blue) }
     mutating func set(_ color:Color) {
         var r:CGFloat = 0, g:CGFloat = 0, b:CGFloat = 0, a:CGFloat = 0
@@ -38,13 +39,33 @@ struct ThemeOptions:Codable {
     }
 }
 
+private extension NightPalette {
+    func surface(card:Bool) -> Color {
+        let rgb = sample(card:card)
+        return Color(.sRGB,red:rgb.red,green:rgb.green,blue:rgb.blue)
+    }
+}
+
+struct ReadingCard:View {
+    @EnvironmentObject private var store:Store
+    @Environment(\.colorScheme) private var scheme
+    var body:some View {
+        let night = store.prefs.theme?.night ?? .black
+        RoundedRectangle(cornerRadius:18)
+            .fill(scheme == .dark ? night.surface(card:true) : Color(uiColor:.systemBackground))
+    }
+}
+
 struct ReadingBackground:View {
     @EnvironmentObject var store:Store
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) var reduce
     var grouped = true
     var body:some View {
         let options = store.prefs.theme ?? ThemeOptions()
-        Color(grouped ? .systemGroupedBackground : .systemBackground)
+        let base = scheme == .dark ? (options.night ?? .black).surface(card:false) :
+            Color(uiColor:grouped ? .systemGroupedBackground : .systemBackground)
+        base
             .overlay {
                 if options.usePicture, let image = store.wallpaper, !reduce {
                     GeometryReader { box in
@@ -88,6 +109,24 @@ struct ThemeView:View {
                     }
                 }
                 NavigationLink("查看主题色阶",value:Route.palette).accessibilityIdentifier("theme.palette")
+            }
+            Section {
+                Picker("夜间配色",selection:Binding(get:{ options.wrappedValue.night ?? .black },
+                    set:{ options.night.wrappedValue = $0 })) {
+                    ForEach(NightPalette.allCases,id:\.self) { tone in
+                        Text(tone.label).tag(tone)
+                    }
+                }.pickerStyle(.segmented).accessibilityIdentifier("theme.night")
+                let selected = options.wrappedValue.night ?? .black
+                HStack {
+                    Image(systemName:"moon.stars.fill")
+                    Text(selected.label).font(.subheadline.bold())
+                    Spacer()
+                }.foregroundStyle(.white).padding(12)
+                    .background(selected.surface(card:true),in:RoundedRectangle(cornerRadius:10))
+                    .padding(10).listRowBackground(selected.surface(card:false))
+            } header: { Text("夜间配色") } footer: {
+                Text("深色模式下用于帖子列表、吧页和正文。")
             }
             Section {
                 let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"

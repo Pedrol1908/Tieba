@@ -58,6 +58,14 @@ swift_palette = (ios/'ThemePalette.swift').read_text(encoding='utf8')
 stops = re.search(r'static let tones = \[([0-9, ]+)\]',swift_palette)[1].replace(' ','').split(',')
 swatches = {group + tone for group in ('neutral','neutralVariant','primary','secondary','tertiary') for tone in stops}
 assert swatches == set(re.findall(r'val (\w+): Color',android_palette))
+arrays = ET.parse(android/'res/values/arrays.xml')
+colors = {node.get('name'):node.text[-6:].upper() for node in ET.parse(android/'res/values/colors.xml').findall('color') if node.text}
+night = [entry.text for entry in arrays.findall("string-array[@name='dark_theme_values']/item")]
+labels = [entry.text for entry in arrays.findall("string-array[@name='dark_theme_names']/item")]
+assert night == re.findall(r'= "(\w+_dark)"',swift_palette) and len(night) == len(labels)
+for key,label in zip(night,labels):
+    surfaces = tuple(colors[f'theme_color_{style}_{key}'] for style in ['background','card'])
+    assert f'"{label}"' in swift_palette and '(0x%s,0x%s)' % surfaces in swift_palette, key
 icons = re.search(r'(?m)^ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (.+)',(root/'Tieba.xcconfig').read_text())[1].split()
 assert set(icons) == {'Inverted','Themed','Classic'}
 for icon in ['AppIcon'] + icons:
@@ -66,7 +74,7 @@ for icon in ['AppIcon'] + icons:
         filename = json.loads((folder/'Contents.json').read_bytes())['images'][0]['filename']
         png = (folder/filename).read_bytes()
         assert png.startswith(b'\x89PNG\r\n\x1a\n') and struct.unpack_from('>IIBB',png,16) == (size,size,8,2), name
-print('Appearance:',len(swatches),'tone names,',len(icons),'alternate icons and previews')
+print('Appearance:',len(swatches),'tone names,',len(night),'night palettes,',len(icons),'alternate icons and previews')
 emotes = json.loads((ios/'Emotes.json').read_bytes())
 assert len({row['id'] for row in emotes}) == len(emotes)
 for row in emotes:

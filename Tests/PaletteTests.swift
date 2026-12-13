@@ -1,6 +1,10 @@
 import Foundation
 
 func testThemePalette() {
+    precondition(NightPalette.allCases.map(\.rawValue) == ["blue_dark","grey_dark","amoled_dark"])
+    precondition(NightPalette.allCases.map { $0.sample(card:false).hex } == ["#17212B","#202020","#000000"])
+    precondition(NightPalette.allCases.map { $0.sample(card:true).hex } == ["#202B37","#2A2A2A","#101010"])
+    print("PASS: upstream night palette names and six sRGB surfaces")
     precondition(ThemePalette.Group.allCases.count == 5 && ThemePalette.tones.count == 13)
     let seeds:[(Double,Double,Double)] = [(0.0,0.45,1.0),(1,0,0),(0,1,0),(1,1,1),(0,0,0),(-0.1,1.3,0.5)]
     for seed in seeds {

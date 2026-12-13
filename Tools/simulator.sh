@@ -36,7 +36,7 @@ if [[ $1 == interactions ]]; then
   python3 - <<'PY'
 import json
 r=json.load(open('build/interactions.json'))
-assert r['passedTests'] >= 3 and r['failedTests'] == 0 and r['skippedTests'] == 0
+assert r['passedTests'] >= 4 and r['failedTests'] == 0 and r['skippedTests'] == 0
 PY
   exit 0
 fi

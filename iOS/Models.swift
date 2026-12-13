@@ -636,6 +636,8 @@ struct FilterRules: Codable, Equatable {
 struct Visit: Identifiable, Codable, Equatable {
     var tid, title, bar, pid: String
     var at = Date()
+    var authorOnly:Bool?
+    var floor:Int?
     var id: String { tid }
 }
 struct AvatarCrop {
