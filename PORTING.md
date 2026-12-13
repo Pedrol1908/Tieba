@@ -1,17 +1,19 @@
 # 贴吧 Lite iOS 移植核对
 
-本次核对的上游版本为 [Android 1.9.1 · 7fd9119](https://github.com/Aur5411/TiebaApp/tree/7fd91199a3ff049e0954bb04f5fc9a1b2fd0992d)，最近一次已验证的构建为 [SwiftUI 预览版 15 · 0aa39f8](https://github.com/Pedrol1908/Tieba/tree/0aa39f8d06f33448c3138ebedfb5ba6bef46d021)。Android 的 app 目录与上游相同。iOS 使用 SwiftUI、Foundation、AVKit、PhotosUI、Charts 和 App Intents。
+本次核对的上游版本为 [Android 1.9.1 · 7fd9119](https://github.com/Aur5411/TiebaApp/tree/7fd91199a3ff049e0954bb04f5fc9a1b2fd0992d)，最近一次已验证的构建为 [SwiftUI 预览版 17 · ec0f2a3](https://github.com/Pedrol1908/Tieba/tree/ec0f2a391de8d2ab16ad1a34538ea6a38bbbcafd)。Android 的 app 目录与上游相同。iOS 使用 SwiftUI、Foundation、AVKit、PhotosUI、Charts 和 App Intents。
 
 ## 下载与验证
 
-[构建、联网及模拟器记录](https://github.com/Pedrol1908/Tieba/actions/runs/49056783253)
+[下载未签名 IPA](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-17/Tieba-unsigned.ipa) · [SHA256SUMS](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-17/SHA256SUMS) · [构建、联网及模拟器记录](https://github.com/Pedrol1908/Tieba/actions/runs/49058211257)
 
 - iPhone / iPad，iOS 27.0 起，Xcode 27.1、iOS SDK 27.1、arm64。IPA 不带个人证书、描述文件或登录状态。安装前需要自己的有效签名。
-- 文件大小 1,758,606 字节。SHA-256 为 `56819a6118d551699e2ef26c76e41819208a97311ffe665fb1ab215429f8dfd0`。
+- 文件大小 1,782,233 字节。SHA-256 为 `81ebd2773ba00f48041f289bcadf947c44adb1a9163092695351a682e7e85208`。
 - Tools/verify_ipa.py 检查压缩包、可执行权限、Mach-O 架构与平台、最低版本、SDK、标识、协议和表情资源、许可证及深链配置。
 - 326 个 proto 源文件生成 360 个消息定义和 25 个接口。Swift 测试包含消息往返、损坏数据、64 位游标、权限检查、旧版数据兼容和请求参数。协议表收录也包括上游遗留接口，不能由此推断每个接口都在使用。
 - 本次 18 项 Swift 游客检查均收到预期数据。首页推荐 12 条、热榜 30 项、搜索建议 10 项。吧首页 12 帖及 58 个后续 ID，分批追加 29 帖。原帖 14 个楼层、30 条楼中楼，按 ID 再次找到了目标回复。
 - 同批检查还包含用户资料、吧资料、吧规、吧务、等级、成员、热帖、全站搜帖、话题详情、吧内搜索、搜吧和搜人。返回数量仅代表这次请求。网络探测日志会分别标记未返回数据和网络不可用。
+- 在运行 iOS 27.2 的 iPhone 17 模拟器上通过 9 个页面的启动、进程存活和非空白截图检查，逐页复核了首页、吧页、帖子、楼中楼、查人、设置、颜色与背景、回复表情和吧内搜索。此检查使用 Debug 版，设备 IPA 为单独编译的 Release 版。
+- 公开下载的 IPA 和 SHA256SUMS 已分别与构建产物比对。未签名安装包不含调试预览标记、嵌入证书或登录资料。
 - 未使用真实账号发帖、上传头像、签到、投票或执行管理操作。未用实体 iPhone 安装、验证后台唤醒或长时间运行。下表记录实现与差异，页面清单核对无法替代交互测试。
 
 ## 页面对应表
@@ -46,6 +48,21 @@
 | settings/more/MoreSettings, webview/WebView | Settings.swift, AccountActions.swift, App.swift | 缓存清理、版本链接。登录用非持久 WKWebView，站内解析部分链接，帖子网页可选应用内 Safari 或系统浏览器。 |
 | settings/oksign/OKSignSettings, settings/oksign/OKSignBlacklist | ForumTools.swift, Refresh.swift | 排除列表、延迟、批量签到、失败停止、每日签到和小组件来源参数。奖励由服务端决定。 |
 
+## Protobuf 接口使用情况
+
+25 个接口均有请求和响应定义，当前 Swift 代码调用其中 21 个。其他功能还使用 JSON 表单和网页接口。下表中的“游客”指构建脚本能在未登录时探测的流程。
+
+| 接口 | 用途和验证边界 |
+| --- | --- |
+| Personalized, HotThreadList, TopicList, SearchSug | 推荐、热帖、热榜、搜索建议。游客检查可读。 |
+| FrsPage, ThreadList, PbPage, PbFloor | 吧内分页、追加帖子、楼层和楼中楼。游客检查包括按回复 ID 二次查询。 |
+| GetForumDetail, ForumRuleDetail, GetBawuInfo, GetMemberInfo, GetLevelInfo | 吧资料页签。游客检查响应是否有数据，未逐个点击成员。 |
+| Profile | 用 friend_uid 查询公开资料，使用返回的用户 ID 获取后续数据。 |
+| GeneralTabList, UserPost | 服务器下发栏目、用户发言。受对应吧和用户的可见性设置限制。 |
+| UserLike, AgreeMe, GetUserInfo | 关注动态、收到的赞、账号资料补全。需要登录，赞通知用构造数据测试翻页。 |
+| AddPost, AddPollPost | 回帖和投票。用本地数据检验请求封装与只读保护，未向真实账号提交。 |
+| ForumGuide, ForumRecommend, GetHistoryForum, GetUserByTiebaUid | 保留定义，当前没有调用。关注的吧使用上游当前的 JSON 入口，访问记录保存在本机。查人按上游 SearchUserViewModel 使用 Profile。 |
+
 ## AndroidManifest.xml 入口
 
 这些入口不都属于 Compose 页面。Tools/audit.py 另行核对清单中的 Activity、入口别名、服务、接收器和内容提供器。
@@ -65,7 +82,7 @@
 ## 使用边界
 
 - 默认安全模式拦截社区写入。第三方回帖镜像、后台签到和消息检查均默认关闭。签名改变钥匙串访问组时，旧账号可能需要重新登录。
-- 默认表情目录有 104 个 ID，其中 51 个随包带图，59 个有上游默认名称。部分名称从收到的消息补充，缺失的图片从贴吧下载。收藏表情只保存在当前设备。
+- 默认表情目录有 104 个 ID，其中 51 个随包带图，59 个有上游默认名称。部分名称从收到的消息补充，缺失的图片从贴吧下载。第 17 版的模拟器截图中，部分网络表情只显示名称占位。收藏表情只保存在当前设备。
 - 帖子正文和大图支持有限帧数和内存预算下的动图。超出 200 帧、解码超出预算或开启「减弱动态效果」时可能只显示首帧。相册选择的照片会重新编码，草稿只保存文字。
 - 未集成百度设备风控 SDK。接口可能要求重新登录或验证码。提交结果不明时请先在官方客户端核对，避免重复发布。社区接口并无持续可用保证。
 - 尚待真机验证的项目包括登录与切号、发帖和回复、图片上传、点赞与投票、收藏、关注、删除、互动权限、签到、通知唤醒、快捷指令和长时间滚动。没有据此认定所有功能都已等价或无缺陷。

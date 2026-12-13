@@ -9,7 +9,8 @@ android = root/'app/src/main'
 base = android/'java/com/huanchengfly/tieba/post'
 ios = root/'iOS'
 report = (root/'PORTING.md').read_text(encoding='utf8')
-page_table, component_table = report.split('## AndroidManifest.xml 入口')
+pages_and_calls, component_table = report.split('## AndroidManifest.xml 入口')
+page_table, calls_table = pages_and_calls.split('## Protobuf 接口使用情况')
 pages = {p.relative_to(base/'ui/page').as_posix().removesuffix('Page.kt')
          for p in (base/'ui/page').rglob('*Page.kt')}
 covered = []
@@ -33,6 +34,11 @@ assert Counter(names) == Counter(documented), (set(names)-set(documented), set(d
 
 data = json.loads((ios/'Schema.json').read_bytes())
 routes = data['routes']
+documented_calls = []
+for row in calls_table.splitlines():
+    if re.match(r'^\| [A-Z]',row):
+        documented_calls.extend(row.split('|')[1].strip().split(', '))
+assert Counter(documented_calls) == Counter(routes.keys()), set(routes)^set(documented_calls)
 spec = (base/'api/retrofit/interfaces/OfficialProtobufTiebaApi.kt').read_text(encoding='utf8')
 assert {x['path'] for x in routes.values()} == set(re.findall(r'@POST\("([^"]+)"',spec))
 for endpoint in routes.values():
