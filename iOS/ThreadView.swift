@@ -27,6 +27,7 @@ struct ThreadView:View {
     @State private var jumpPage = false
     @State private var mutatingStory = false
     @State private var delete = false
+    @State private var reporting = false
     struct Selection: Identifiable {
         let post: Comment, anchor: String
         var id: String { post.id + ":" + anchor }
@@ -54,7 +55,7 @@ struct ThreadView:View {
                                     revealed.insert(post.id)
                                 }.font(.footnote).padding().id(post.id)
                             } else {
-                                CommentView(post:post,story:story,highlight:post.id == target,open:{ show(post) },refresh:{ reload += 1 })
+                                CommentView(post:post,story:story,highlight:post.id == target,authorOnly:authorOnly,open:{ show(post) },refresh:{ reload += 1 })
                                     .id(post.id)
                                     .onAppear { if !loading && post.floor > 0 { active = post.id } }
                                 Divider().padding(.leading,16)
@@ -121,6 +122,9 @@ struct ThreadView:View {
                 }
             }
         }
+        .sheet(isPresented:$reporting) {
+            if let story { ReportView(postID:story.pid) }
+        }
         .confirmationDialog("确定删除整个主题？此操作不可撤销。",isPresented:$delete,titleVisibility:.visible) {
             Button("删除主题",role:.destructive) {
                 guard let story else { return }
@@ -157,6 +161,9 @@ struct ThreadView:View {
             if let story {
                 Button("复制链接",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.link }
                 if let link = story.link.secureURL { Link("在浏览器打开",destination:link) }
+                if store.canWrite && story.pid.number > 0 {
+                    Button("举报主题",systemImage:"flag") { reporting = true }
+                }
                 if store.canWrite && story.author.id == store.selected {
                     Button("删除主题",systemImage:"trash",role:.destructive) { delete = true }
                 }

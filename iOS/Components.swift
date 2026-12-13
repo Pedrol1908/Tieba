@@ -177,17 +177,19 @@ struct GallerySelection: Identifiable {
     let id = UUID()
     var links:[String]
     var index:Int
+    var context:GalleryContext?
 }
 struct PhotoGrid: View {
     var links:[String]
     var maximum = 3
+    var context:GalleryContext?
     @State private var selection:GallerySelection?
     var body: some View {
         let n = min(links.count,maximum)
         if n > 0 {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:min(n,3)),spacing:4) {
                 ForEach(0..<n,id:\.self) { i in
-                    Button { selection = GallerySelection(links:links,index:i) } label: {
+                    Button { selection = GallerySelection(links:links,index:i,context:context) } label: {
                         RemoteImage(url:links[i].secureURL,size:n == 1 ? 1050 : 512)
                             .aspectRatio(n == 1 ? 1.8 : 1,contentMode:.fit)
                             .overlay(alignment:.bottomTrailing) {
@@ -251,28 +253,45 @@ private struct FullPhoto: View {
 }
 struct GalleryView: View {
     @Environment(\.dismiss) private var dismiss
-    let links:[String]
-    @State private var index:Int
+    @EnvironmentObject private var store:Store
+    let context:GalleryContext?
+    @State private var album:GalleryAlbum
+    @State private var focus:String
+    @State private var originals = Set<String>()
+    @State private var fetching = false
+    @State private var retry = 0
+    @State private var failed = false
     @State private var result = ""
     @State private var saving = false
-    init(selection:GallerySelection) { links = selection.links; _index = State(initialValue:selection.index) }
+    init(selection:GallerySelection) {
+        let photos = GalleryAlbum(links:selection.links)
+        _album = State(initialValue:photos)
+        _focus = State(initialValue:photos.photos.first(where:{ $0.position == selection.index+1 })?.id ?? photos.photos.first?.id ?? "")
+        context = selection.context
+    }
+    private var current:GalleryPhoto? { album.photos.first(where:{ $0.id == focus }) }
+    private func displayed(_ photo:GalleryPhoto) -> URL {
+        originals.contains(photo.id) ? photo.original : (photo.preview ?? photo.original)
+    }
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            TabView(selection:$index) {
-                ForEach(links.indices,id:\.self) { i in
-                    if let url = links[i].secureURL {
-                        FullPhoto(url:url).tag(i).onLongPressGesture { save(url) }
+            if album.photos.isEmpty { Text("没有可用的图片").foregroundStyle(.secondary) }
+            else {
+                TabView(selection:$focus) {
+                    ForEach(album.photos) { photo in
+                        FullPhoto(url:displayed(photo)).id(displayed(photo)).tag(photo.id)
+                            .onLongPressGesture { save(photo.original) }
                     }
-                }
-            }.tabViewStyle(.page(indexDisplayMode:.never))
+                }.tabViewStyle(.page(indexDisplayMode:.never))
+            }
         }.safeAreaInset(edge:.top) {
             HStack {
                 Button("关闭",systemImage:"xmark") { dismiss() }.labelStyle(.iconOnly)
                 Spacer()
-                Text("\(index+1) / \(links.count)").monospacedDigit()
+                if let current { Text("\(current.position) / \(album.total)").monospacedDigit() }
                 Spacer()
-                if let url = links[index].secureURL {
+                if let url = current?.original {
                     Button("收藏表情",systemImage:"face.smiling") {
                         guard !saving else { return }
                         saving = true
@@ -287,8 +306,51 @@ struct GalleryView: View {
                         .labelStyle(.iconOnly).disabled(saving)
                 }
             }.padding().foregroundStyle(.white)
+        }.safeAreaInset(edge:.bottom) {
+            if let current {
+                HStack(spacing:16) {
+                    if fetching { ProgressView().controlSize(.small) }
+                    if failed {
+                        Button("重新加载图集",systemImage:"arrow.clockwise") { retry += 1 }
+                    }
+                    if current.preview != nil && !originals.contains(current.id) {
+                        Button("查看原图") { originals.insert(current.id) }
+                    }
+                    if let context, current.postID.number > 0 {
+                        Button("查看楼层") {
+                            dismiss()
+                            store.path.append(.thread(context.tid,current.postID))
+                        }
+                    }
+                }.font(.footnote).buttonStyle(.bordered).tint(.white).padding(.bottom,6)
+            }
         }.preferredColorScheme(.dark)
+        .task(id:"\(focus)/\(retry)") { await expand() }
         .alert(result,isPresented:Binding(get:{ !result.isEmpty },set:{ if !$0 { result = "" } })) { Button("好",role:.cancel) {} }
+    }
+    func expand() async {
+        fetching = false; failed = false
+        guard let context,let anchor = current,GalleryPhoto.validID(anchor.id) else { return }
+        let owner = store.selected
+        let previous = album.needsPrevious(anchor)
+        guard !album.remote || previous || album.needsNext(anchor) else { return }
+        fetching = true
+        defer { if !Task.isCancelled { fetching = false } }
+        do {
+            let page = try await store.client.photoPage(context,anchor:anchor,previous:previous,
+                initial:!album.remote,filters:store.prefs.blacklist)
+            try Task.checkCancellation()
+            guard focus == anchor.id, owner == store.selected else { return }
+            let initial = !album.remote
+            album.merge(page,anchor:anchor,previous:previous)
+            if initial && album.needsPrevious(anchor) {
+                let earlier = try await store.client.photoPage(context,anchor:album.photos.first ?? anchor,
+                    previous:true,initial:false,filters:store.prefs.blacklist)
+                try Task.checkCancellation()
+                guard focus == anchor.id, owner == store.selected else { return }
+                album.merge(earlier,anchor:anchor,previous:true)
+            }
+        } catch { if !Task.isCancelled { failed = true } }
     }
     func save(_ url:URL) {
         guard !saving else { return }

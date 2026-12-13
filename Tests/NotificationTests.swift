@@ -2,6 +2,7 @@ import Foundation
 
 func testUpdates(_ wire:Wire) throws {
     testThemePalette()
+    try testGallery()
     let account = Account(id:"1",bduss:"fake",stoken:"test-token")
     let client = Client(account:account,safe:true,useMirror:false,cuid:"TEST|0")
     var cursor = Cursor()

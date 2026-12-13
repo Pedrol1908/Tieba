@@ -38,7 +38,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]')
         timeout-minutes: 7
         run: |
-          xcrun swiftc -swift-version 5 iOS/{Wire,Transport,Models,Repository}.swift Tools/GuestCheck.swift -o build/probe
+          xcrun swiftc -swift-version 5 iOS/{Wire,Transport,Models,Repository,Gallery}.swift Tools/GuestCheck.swift -o build/probe
           build/probe
 
       - name: Build and inspect arm64 IPA
@@ -55,7 +55,7 @@ jobs:
   simulator:
     if: inputs.simulator || contains(github.event.head_commit.message, '[sim]')
     runs-on: xcode-27
-    timeout-minutes: 32
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with:
@@ -69,10 +69,10 @@ jobs:
         timeout-minutes: 10
         run: bash Tools/simulator.sh boot
       - name: Install app
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: bash Tools/simulator.sh install
       - name: Test launch
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: bash Tools/simulator.sh launch
       - uses: actions/upload-artifact@v6
         if: always()

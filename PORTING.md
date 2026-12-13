@@ -30,7 +30,7 @@
 | forum/detail/ForumDetail, forum/rule/ForumRuleDetail | ForumTools.swift | 简介、吧规、吧务团队、成员与等级。 |
 | forum/searchpost/ForumSearchPost, search/Search, search/forum/SearchForum, search/thread/SearchThread | Discovery.swift, Repository.swift | 搜索历史、搜索建议、吧内检索、主题或全部、排序。精确和模糊匹配兼容字典、数组两种响应。全站与吧内使用各自的排序编号。 |
 | search/user/SearchUser, searchuser/SearchUser | Discovery.swift, Profile.swift | 昵称检索和 5–12 位 UID、分享文案、游客查人。复制后使用系统粘贴按钮。 |
-| thread/Thread, subposts/SubPosts | ThreadView.swift, Comments.swift | 楼层和楼中楼、只看楼主、倒序、按页或楼层跳转、回复锚点、投票、富文本及媒体。删除主题限本人。本人或楼主可在确认后请求删除回复，由服务端判断权限。 |
+| thread/Thread, subposts/SubPosts | ThreadView.swift, Comments.swift, Gallery.swift | 楼层和楼中楼、只看楼主、倒序、按页或楼层跳转、回复锚点、投票、富文本及媒体。举报入口按楼层 ID 请求官方页面，由用户在网页确认。删除主题限本人。本人或楼主可在确认后请求删除回复，由服务端判断权限。 |
 | dialogs/CopyDialog | Comments.swift, Feeds.swift | 系统文字选取、复制与分享。 |
 | threadstore/ThreadStore | Feeds.swift, ThreadView.swift, Transport.swift | 远端收藏、移除收藏、收藏到楼层、阅读偏好。需账号验证。 |
 | reply/Reply | AccountActions.swift, Transport.swift, Emoticons.swift | 发主题、楼层和楼中楼回复、文字草稿、尾巴、表情、收藏图片及分块上传。相册图转 JPEG，收藏表情用静态 PNG。验证挑战需回官方页面完成。 |
@@ -72,7 +72,7 @@
 | .MainActivityV2, .activities.MainActivity | SwiftUI 主应用和 NavigationStack。兼容 tblite 与 tieba-lite 两种 URL scheme。 |
 | .MainActivityIconThemed, .MainActivityIconInvert, .MainActivityIconOld | 设置中的应用图标页可选择默认、主题、反色或经典图标。使用系统的备用图标接口，主题图标使用上游的固定颜色。可用性受设备和系统设置限制。 |
 | .activities.AppFontSizeActivity, .activities.TranslucentThemeActivity | 设置里调整字号，选照片作背景，设置透明度、模糊和主题色。 |
-| .ui.page.photoview.PhotoViewActivity | 大图切换、缩放、保存、分享、收藏表情。 |
+| .ui.page.photoview.PhotoViewActivity | 大图切换、缩放、保存、分享、收藏表情。对带贴吧、帖子及图片 ID 的内容，使用 picpage 查询前后图片、读取原图和定位所在楼层。接口失败或当前图片不匹配时保留本地列表。 |
 | .ui.page.user.edit.EditProfileActivity, com.yalantis.ucrop.UCropActivity | 个人资料、系统选图和头像裁切。支持缩放、拖动和圆形预览，点保存修改后才上传。 |
 | .activities.OKSignActivity, .services.OKSignTileService | 用 iOS 快捷指令打开签到页面。不会通过外部链接直接提交签到。 |
 | .services.OKSignService, .receivers.BootCompleteSignReceiver, .receivers.AutoSignAlarm | 由 iOS 后台刷新和前台检查替代，系统决定后台唤醒时间。 |

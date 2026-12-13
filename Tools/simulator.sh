@@ -28,14 +28,14 @@ if [[ $1 == install ]]; then
   exit 0
 fi
 xcrun swiftc Tools/ScreenCheck.swift -o build/check-screen
-screens=(home forum thread nested lookup settings theme icons palette emotes search)
+screens=(home forum thread nested lookup settings theme icons palette emotes search gallery)
 for screen in "${screens[@]}"; do
   if [[ "$screen" == forum ]]; then xcrun simctl ui "$device" appearance dark; fi
   if [[ "$screen" == lookup ]]; then xcrun simctl ui "$device" appearance light; fi
   SIMCTL_CHILD_TIEBA_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee -a build/launch.txt
   case "$screen" in
     lookup|settings|theme|icons|palette|emotes) sleep 9 ;;
-    nested|search) sleep 23 ;;
+    nested|search|gallery) sleep 23 ;;
     *) sleep 15 ;;
   esac
   for attempt in 1 2 3 4; do

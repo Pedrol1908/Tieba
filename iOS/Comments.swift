@@ -5,11 +5,13 @@ struct CommentView: View {
     let story:Story
     var highlight = false
     var parent = ""
+    var authorOnly = false
     var open:()->Void = {}
     var refresh:()->Void = {}
     var compose:((Draft)->Void)?
     @EnvironmentObject var store:Store
     @State private var deleting = false
+    @State private var reporting = false
     @State private var busy = false
     @State private var liked:Bool?
     @State private var errorText = ""
@@ -39,7 +41,7 @@ struct CommentView: View {
             if story.collected && story.mark == post.id {
                 Label("收藏位置",systemImage:"bookmark.fill").font(.caption).foregroundStyle(.tint)
             }
-            ContentView(parts:post.body)
+            ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly))
             if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
             if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) {
                 VStack(alignment:.leading,spacing:8) {
@@ -68,6 +70,7 @@ struct CommentView: View {
             }.font(.footnote)
         }
         .padding(16).background(highlight ? store.prefs.accent.opacity(0.09) : Color.clear)
+        .sheet(isPresented:$reporting) { ReportView(postID:post.id) }
         .alert(errorText,isPresented:Binding(get:{ !errorText.isEmpty },set:{ if !$0 { errorText = "" } })) { Button("好",role:.cancel) {} }
         .confirmationDialog(store.selected == post.author.id ? "确定删除这条回复？此操作不可撤销。" : "以楼主身份删除他人的回复？此操作不可撤销。",isPresented:$deleting,titleVisibility:.visible) {
             Button("删除回复",role:.destructive) {
@@ -97,6 +100,9 @@ struct CommentView: View {
                 Button("屏蔽作者",systemImage:"eye.slash") { store.prefs.blacklist.members[post.author.id] = post.author.display }
             }
             if let url = "https://tieba.baidu.com/p/\(story.tid)?pid=\(post.id)#\(post.id)".secureURL { ShareLink(item:url) }
+            if store.canWrite && post.id.number > 0 {
+                Button(post.floor == 1 && parent.isEmpty ? "举报主题" : "举报这条回复",systemImage:"flag") { reporting = true }
+            }
             if store.canWrite {
                 Button("踩",systemImage:"hand.thumbsdown") { vote(true) }
                 Button("收藏到此楼",systemImage:"bookmark") {
@@ -129,11 +135,49 @@ struct CommentView: View {
     }
 }
 
+struct ReportView:View {
+    let postID:String
+    @EnvironmentObject private var store:Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var page:BrowserPage?
+    @State private var problem = ""
+    @State private var attempt = 0
+    var body:some View {
+        Group {
+            if let page { BrowserView(page:page).ignoresSafeArea() }
+            else {
+                NavigationStack {
+                    VStack(spacing:16) {
+                        if problem.isEmpty { ProgressView("正在打开百度举报页面") }
+                        else { StatusView(message:problem,retry:{ attempt += 1 }) }
+                        Text("仅打开官方页面，提交前请核对内容。可能需要在网页中重新登录。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }.padding()
+                    .toolbar { Button("关闭") { dismiss() } }
+                }
+            }
+        }
+        .task(id:attempt) {
+            guard page == nil else { return }
+            let owner = store.selected
+            problem = ""
+            do {
+                guard store.canWrite else { throw Failure("请先登录并关闭安全模式。") }
+                let address = try await store.client.reportLink(postID:postID)
+                try Task.checkCancellation()
+                guard store.selected == owner,store.canWrite else { dismiss(); return }
+                page = BrowserPage(url:address)
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+}
+
 private enum Block {
     case text(Text), photo(Int), audio(URL)
 }
 struct ContentView: View {
     let parts:[Segment]
+    var context:GalleryContext?
     @EnvironmentObject var store:Store
     @State private var gallery:GallerySelection?
     @State private var emotesLoaded = false
@@ -190,7 +234,7 @@ struct ContentView: View {
                 case let .photo(index):
                     if links.indices.contains(index) {
                         Button {
-                            gallery = GallerySelection(links:links,index:index)
+                            gallery = GallerySelection(links:links,index:index,context:context)
                         } label: {
                             if store.prefs.showPictures {
                                 InlinePhoto(url:links[index].secureURL)
@@ -267,7 +311,7 @@ struct SubPostsView:View {
                     LazyVStack(alignment:.leading,spacing:0) {
                         VStack(alignment:.leading,spacing:10) {
                             MemberRow(user:parent.author)
-                            ContentView(parts:parent.body)
+                            ContentView(parts:parent.body,context:GalleryContext(story))
                         }.padding().frame(maxWidth:.infinity,alignment:.leading).background(Color(.secondarySystemBackground))
                         if missing { Text("目标回复不可见或已被屏蔽").font(.footnote).foregroundStyle(.secondary).padding() }
                         if firstPage > 1 {

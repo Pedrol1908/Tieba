@@ -24,7 +24,8 @@ struct InteractionLimits: Equatable {
 
 enum Access {
     static let reads: Set<String> = [
-        "/c/s/login", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
+        "/c/s/login", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme", "/c/f/pb/picpage",
+        "/c/f/ueg/checkjubao",
         "/c/u/feed/atme", "/c/f/post/threadstore", "/c/u/follow/followList",
         "/c/u/fans/page", "/c/f/forum/getforumlist", "/c/f/forum/like", "/c/f/forum/forumGuide",
         "/c/u/user/getUserBlackInfo", "/c/u/user/profile", "/mo/q/search/user", "/mo/q/search/forum",
@@ -215,6 +216,18 @@ struct Client {
         return reply
     }
 
+    static func reportPage(_ data:Node) throws -> URL {
+        guard let url = data["data"]["url"].value.secureURL, let host = url.host?.lowercased(),
+              host == "baidu.com" || host.hasSuffix(".baidu.com"), url.port == nil || url.port == 443 else {
+            throw Failure("没有收到有效的百度举报页面。")
+        }
+        return url
+    }
+    func reportLink(postID:String) async throws -> URL {
+        guard postID.number > 0, account != nil else { throw Failure("请先登录，再打开举报页面。") }
+        let data = try await form("/c/f/ueg/checkjubao",["category":"1","pid":postID])
+        return try Self.reportPage(data)
+    }
     func web(_ path: String, _ params: [String:String] = [:]) async throws -> Node {
         guard Access.reads.contains(path) else { throw Failure("未允许的网页接口") }
         var req = try basic("tieba.baidu.com",path + "?" + Self.query(params),version:"12.35.1.0",timeout:10)

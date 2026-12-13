@@ -19,6 +19,7 @@ struct Preferences: Codable {
     var tail = "", useTail = false, rememberDrafts = true
     var privateHistory = false, useMSign = false, failStop = true
     var signMinute = 480, autoOwner = "", lastAutoDay = "", autoReport = "", notifyOwner = ""
+    var previousSignDays:[String:String]?
     var darkenImages = true, showUsername = false, showRecent = true, blockVideos = false
     var onlyFollowing = false, refreshButton = false, stickySort = 0, barSort = 0
     var bookmarkLZ = false, bookmarkDescending = false, browser = 0, showRecommended = true
@@ -104,6 +105,10 @@ enum Local {
     }
     func switchTo(_ id:String) {
         if selected != id {
+            var days = prefs.previousSignDays ?? [:]
+            if !selected.isEmpty { days[selected] = prefs.lastAutoDay }
+            prefs.previousSignDays = days.filter { pair in accounts.contains { $0.id == pair.key } }
+            prefs.lastAutoDay = days[id] ?? ""
             prefs.autoOwner = ""; prefs.notifyOwner = ""; prefs.autoReport = ""; sessionNote = ""
         }
         selected = id
@@ -142,6 +147,7 @@ enum Local {
             try Keychain.save(all)
             accounts = all
             drafts.removeAll { $0.uid == id }
+            prefs.previousSignDays?[id] = nil
             if selected == id { switchTo("") }
         } catch { alert = error.localizedDescription }
     }
@@ -223,6 +229,9 @@ enum Local {
 struct RootView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) var phase
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var sampleGallery:GallerySelection?
+    #endif
     var body: some View {
         NavigationStack(path:$store.path) {
             TabView(selection:$store.tab) {
@@ -264,10 +273,15 @@ struct RootView: View {
             if safe { store.prefs.autoOwner = ""; store.scheduleRefresh() }
         }
         #if DEBUG && targetEnvironment(simulator)
+        .fullScreenCover(item:$sampleGallery) { selection in GalleryView(selection:selection) }
         .task {
             guard let preview = ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] else { return }
             switch preview {
             case "forum": store.path = [.bar("苹果")]
+            case "gallery":
+                if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first(where:{ !$0.pictures.isEmpty }) {
+                    sampleGallery = GallerySelection(links:first.pictures,index:0,context:GalleryContext(first,fromList:true))
+                }
             case "thread":
                 if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first {
                     store.path = [.thread(first.tid,"")]

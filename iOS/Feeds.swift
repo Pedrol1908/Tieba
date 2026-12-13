@@ -352,7 +352,7 @@ struct StoryCard: View {
                 if let url = story.video.secureURL {
                     PlayerView(url:url)
                 } else if !story.pictures.isEmpty {
-                    PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails)
+                    PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails,context:GalleryContext(story,fromList:true))
                 }
             }
             Button { openStory() } label: {

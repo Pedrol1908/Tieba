@@ -60,7 +60,7 @@ extension Store {
         if notificationsEnabled {
             let before = unread
             await updateInbox()
-            if notificationsEnabled && unread > before && UIApplication.shared.applicationState == .background {
+            if selected == owner && notificationsEnabled && unread > before && UIApplication.shared.applicationState == .background {
                 let content = UNMutableNotificationContent()
                 content.title = "贴吧 Lite"; content.body = "有 \(unread) 条未读消息"
                 content.sound = .default
@@ -82,14 +82,17 @@ extension Store {
             prefs.autoReport = "\(day) · 开始处理 \(list.count) 个吧"
             var signed = Set<String>()
             if prefs.useMSign && !list.isEmpty { signed = try await client.groupSign(list) }
+            guard selected == owner, autoEnabled else { return }
             var failures = 0
             for (index,bar) in list.filter({ !signed.contains($0.id) }).enumerated() {
                 if index > 0 { try await Task.sleep(for:.seconds(prefs.signDelay)) }
                 guard !Task.isCancelled, selected == owner, autoEnabled, !manualSigning else { return }
                 do { try await client.sign(bar,bonus:prefs.doubleXP); signed.insert(bar.id) }
                 catch { failures += 1; if prefs.failStop { break } }
+                guard selected == owner, autoEnabled else { return }
                 prefs.autoReport = "\(day) · 成功 \(signed.count)，失败 \(failures)，共 \(list.count) 个吧"
             }
+            guard selected == owner, autoEnabled else { return }
             prefs.autoReport = "\(day) · 成功 \(signed.count)，失败 \(failures)，共 \(list.count) 个吧"
         } catch {
             if selected == owner { prefs.autoReport = "\(day) · " + (Task.isCancelled ? "系统中断了任务，请检查签到结果" : error.localizedDescription) }

@@ -27,6 +27,13 @@ import Foundation
             print("ThreadList",next.stories.count)
             let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
+            await check("Photo gallery") {
+                guard let context = GalleryContext(thread.story),
+                      let photo = GalleryAlbum(links:thread.comments.flatMap { $0.body.map(\.image) }).photos.first else { return 0 }
+                let gallery = try await guest.photoPage(context,anchor:photo,previous:false,initial:true)
+                print("GALLERY total",gallery.total,"received",gallery.list.count)
+                return gallery.list.contains(where:{ $0.id == photo.id }) ? gallery.list.count : 0
+            }
             if let post = thread.comments.first(where: { $0.count > 0 }) {
                 await check("PbFloor") {
                     let floor = try await guest.subcomments(thread.story,post:post.id,sub:"",page:1)
