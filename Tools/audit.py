@@ -41,6 +41,17 @@ for row in calls_table.splitlines():
 assert Counter(documented_calls) == Counter(routes.keys()), set(routes)^set(documented_calls)
 spec = (base/'api/retrofit/interfaces/OfficialProtobufTiebaApi.kt').read_text(encoding='utf8')
 assert {x['path'] for x in routes.values()} == set(re.findall(r'@POST\("([^"]+)"',spec))
+swift = '\n'.join(p.read_text(encoding='utf8') for p in ios.glob('*.swift'))
+direct = set(re.findall(r'\brpc\("(\w+)"',swift))
+details = (ios/'ForumTools.swift').read_text(encoding='utf8')
+assert 'rpc(calls[index]' in details
+dynamic = set(re.findall(r'"(\w+)"',re.search(r'let calls = \[([^\]]+)\]',details)[1]))
+used = direct | dynamic
+retained = {'ForumGuide','ForumRecommend','GetHistoryForum','GetUserByTiebaUid'}
+assert set(routes) == used | retained and not used & retained, set(routes)^used
+read_rpcs = set(re.findall(r'"(\w+)"',re.search(r'let readRPCs: Set<String> = \[(.*?)\]',swift,re.S)[1]))
+assert set(routes)-read_rpcs == {'AddPost','AddPollPost'} and read_rpcs <= set(routes)
+print('Swift RPC call sites:',len(direct),'named,',len(dynamic),'via forum details,',len(retained),'definitions only')
 for endpoint in routes.values():
     for key in ('request','response'):
         assert endpoint[key] in data['messages'], endpoint

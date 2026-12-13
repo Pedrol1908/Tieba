@@ -2,9 +2,11 @@
 
 SwiftUI 第三方贴吧客户端，面向 iPhone 与 iPad。移植自 [Aur5411/TiebaApp](https://github.com/Aur5411/TiebaApp) 的 1.9.1 版本。本仓库保留 Android 主分支完整提交历史和源码，另有 [GitHub Fork](https://github.com/Pedrol1908/TiebaApp)。
 
-**[下载 iOS 预览版 22（未签名 IPA）](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-22/Tieba-unsigned.ipa)** · [发布页及校验值](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-22) · [功能核对与已知差异](PORTING.md) · [Android 原始文档](README.android.md)
+**[下载 iOS 预览版 25（未签名 IPA）](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-25/Tieba-unsigned.ipa)** · [发布页及校验值](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-25) · [功能核对与已知差异](PORTING.md) · [Android 原始文档](README.android.md)
 
 要求 iOS / iPadOS 27.0 或更高版本。IPA 没有内置签名，安装时需使用自己的有效 Apple 开发签名与描述文件。可直接用 Xcode 打开 Tieba.xcodeproj，选择自己的开发团队和可用的 Bundle Identifier，在已配对的设备上运行。
+
+[第 25 版真机验收清单](CHECKLIST.md)包含签名前校验、8 项游客检查、账号与系统检查和可选的社区操作验证。也可以[下载离线填写页面](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-25/CHECKLIST.html)，在浏览器中记录结果并导出报告。
 
 ## 使用
 
@@ -13,12 +15,13 @@ SwiftUI 第三方贴吧客户端，面向 iPhone 与 iPad。移植自 [Aur5411/T
 - 设置里可调整阅读、导航、正则屏蔽和记录偏好。可以从自选照片提取主题色，或在大图浏览时收藏表情。第三方回帖镜像需要主动开启，启用后仅在官方回帖为空时发送公开的用户 ID 与页码。
 - 发布、互动和签到依赖服务端核验，尚未完成真实账号和真机验收。部分 Android 平台功能缺少等价实现，请先查看[核对表](PORTING.md)。
 
-## 第 22 版
+## 第 25 版
 
-- 支持进吧多列与筛选、沉浸阅读、屏蔽折叠或完全隐藏、夜间压暗正文图、抬高底部操作栏。
-- 增加系统文件选图、三种水印、原文件选项、文字草稿自动保存、回复定位、慢速签到和可选更新检查。未处理的图片可能包含拍摄位置，默认关闭原文件上传。
-- 保留第 21 版的重复图片定位及页签返回修复。通过 Swift 离线回归、20 项游客联网检查、12 个模拟器页面启动检查和 3 条 XCUITest 点按测试。[查看构建记录](https://github.com/Pedrol1908/Tieba/actions/runs/49073474328)。
-- 可选回帖镜像的部分普通回复会误开楼中楼，详见[已知差异](PORTING.md)。
+- 长帖倒序从最新回复开始。点击卡片上的回复数可以跳到回复区。翻页从上一页最后一条回复继续，按楼号跳转会核对实际楼层。历史记录可恢复楼号和「只看楼主」状态。
+- 收藏列表支持查看更新楼层、跳到最新回复和移除失效记录。后台提醒按回复、提及和赞分别处理。切换账号时清理旧通知。
+- 可以粘贴分享文案预览贴吧或帖子，使用「静谧蓝」「深邃灰」「纯黑」夜间配色。修复第 22 版可选镜像把普通回复误判为楼中楼的问题。
+- 补充投票、验证码、回帖编号和分块上传的错误处理。写入超时后不会自动重发，请先在官方客户端核对结果。默认关闭原文件上传，未处理的图片可能包含拍摄位置。
+- Xcode 27.1 与 iOS SDK 27.1 编译。通过 32 项游客联网检查，另用 37 个模拟响应核对请求和错误处理。复核了 13 个 iPhone、3 个 iPad 模拟器画面，5 条 iPhone 点按测试全部通过。[查看构建记录](https://github.com/Pedrol1908/Tieba/actions/runs/49080301007)。
 
 ## 快捷入口
 
@@ -41,6 +44,18 @@ python3 Tools/verify_ipa.py
 产物为 build/Tieba-unsigned.ipa 和 build/SHA256SUMS。也可在 [Actions](https://github.com/Pedrol1908/Tieba/actions/workflows/ios.yml) 手动运行构建，按需开启模拟器验证。网络探测只读，服务不可用时会在日志中标出。离线回归独立执行。
 
 表情索引由 Tools/emotes.py 从 Android 默认映射与本地 WebP 资源生成。协议表直接从 app/src/main/protos 与 OfficialProtobufTiebaApi.kt 生成。只有修改上游协议时才需要安装 Python 的 grpcio-tools，并重新运行 `python3 Tools/schema.py`。生成后执行 `git diff -- iOS/Schema.json` 核对变化。
+
+### 在自己的 Mac 上打包开发签名版
+
+先在 Xcode 里选好开发团队、唯一的 Bundle Identifier 和已注册的测试设备，确认已在本机配置 Apple Development 证书与有效的开发描述文件。使用下列命令时，将前两个参数替换为自己的 Team ID 和 Bundle Identifier，第三个参数是构建号。
+
+```bash
+bash Tools/signed_device.sh TEAMID1234 com.example.Tieba 25
+```
+
+脚本使用本机 Xcode 编译源代码，校验签名、团队、应用标识、平台、设备列表和有效期，将带开发签名的 IPA 与校验值放进独立的 build/development.* 目录。目标设备必须包含在开发描述文件中。此命令不会上传证书、注册设备或发布 IPA。开发签名包嵌有描述文件，请保留在本地。
+
+这条本地打包路径已检查脚本语法和模拟描述文件。尚未使用真实开发证书完成签名或安装。GitHub 上的发布包由独立的未签名流程生成。真机测试项目见[核对表](PORTING.md#真机验收清单)。
 
 ## 许可与声明
 
