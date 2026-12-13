@@ -43,6 +43,28 @@ extension Int {
     }
 }
 
+enum SectionTab: String, Codable, CaseIterable, Identifiable {
+    case home = "首页", forums = "进吧", lookup = "查人", messages = "消息", me = "我的"
+    var id: Self { self }
+    var icon: String {
+        switch self {
+        case .home: "house"
+        case .forums: "square.grid.2x2"
+        case .lookup: "person.crop.circle.badge.magnifyingglass"
+        case .messages: "bubble.left.and.bubble.right"
+        case .me: "person"
+        }
+    }
+
+    static func visible(_ saved:[SectionTab], signedIn:Bool) -> [SectionTab] {
+        var list = saved.filter { $0 != .messages || signedIn }.unique()
+        if !list.contains(.home) { list.insert(.home,at:0) }
+        if !list.contains(.me) { list.append(.me) }
+        return list
+    }
+    func resolved(in tabs:[SectionTab]) -> SectionTab { tabs.contains(self) ? self : .home }
+}
+
 struct Member: Identifiable, Hashable {
     var id = "", name = "", username = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
     var level = 0, fans = 0, follows = 0, posts = 0, topics = 0, likes = 0, bars = 0
@@ -107,6 +129,10 @@ struct HotTopic: Hashable, Identifiable {
 struct Ballot {
     struct Option: Identifiable { let id, text, picture: String; let votes: Int }
     let title: String, options: [Option], multi: Bool, voted: Bool, total: Int, deadline: Int, limit: Int
+    let tips: String, status: Int, selected: Set<String>
+    func accepting(at now: Date) -> Bool {
+        status == 0 && !voted && (deadline <= 0 || deadline.date > now)
+    }
     init?(_ n: Node) {
         guard !n["options"].list.isEmpty else { return nil }
         title = n.text("title").or("投票")
@@ -114,6 +140,9 @@ struct Ballot {
             Option(id:a["id"].value.or(String(i)), text:a["text"].value, picture:a["image"].value, votes:a["num"].int)
         }
         multi = n["is_multi"].yes
+        selected = Set(n["polled_value"].value.split(separator:",").map { String($0).clean }.filter { !$0.isEmpty })
+        tips = n["tips"].value.plain
+        status = n["status"].int
         voted = n["is_polled"].yes
         total = n.text("total_poll","total_num").number
         deadline = n["end_time"].int
@@ -145,7 +174,8 @@ struct Story: Identifiable {
     var replies = 0, likes = 0, views = 0, time = 0
     var pinned = false, good = false, liked = false, collected = false, isReply = false
     var ballot: Ballot?
-    var id: String { tid + (isReply ? ":\(pid)" : "") }
+    var eventID = "", parentID = "", subID = "", eventLabel = ""
+    var id: String { eventID.or(tid + (isReply ? ":\(pid)" : "")) }
     var link: String { "https://tieba.baidu.com/p/\(tid)" + (isReply && !pid.isEmpty ? "?pid=\(pid)#\(pid)" : "") }
 
     init(_ item: Node = Node(), users: [String:Member] = [:], forum: String = "", reply: Bool = false) {
@@ -184,6 +214,42 @@ struct Story: Identifiable {
         collected = n["collectStatus"].yes
         isReply = reply
         ballot = Ballot(n["poll_info"])
+    }
+    static func notification(_ row: Node, kind: Int) -> Story? {
+        var result = Story(row,reply:true)
+        let nested: Bool
+        let quote: String
+        if kind == 2 {
+            let thread = row["thread_info"], post = row["post_info"], actor = row["agreeer"]
+            guard thread["id"].int > 0, post["id"].int > 0, !actor.dict.isEmpty else { return nil }
+            result.tid = thread["id"].value
+            result.pid = post["id"].value
+            result.author = Member(actor)
+            result.title = thread["title"].value.plain.clean.or("查看帖子")
+            let parts = post["content"].list.map(Segment.init)
+            result.detail = parts.map(\.text).joined().plain.clean
+            result.pictures = parts.compactMap { $0.image.secureURL?.absoluteString }
+            result.video = ""
+            result.time = row["time"].int
+            nested = row["type"].int == 2
+            quote = post["quote_id"].value
+        } else {
+            guard row["thread_id"].int > 0 else { return nil }
+            result.author = Member(row["replyer"])
+            nested = row["is_floor"].yes
+            quote = row["quote_pid"].value
+            let text = row["quote_content"].value.plain.clean
+            if !text.isEmpty { result.detail += "\n引用 · " + text }
+        }
+        if nested && result.pid.number > 0 {
+            result.subID = result.pid
+            result.parentID = quote.number > 0 ? quote : ""
+        }
+        let fallback = [result.tid,result.pid,result.author.id,String(result.time)].joined(separator:":")
+        let event = row["id"].value
+        result.eventID = "message:\(kind):" + (event.isEmpty || event == "0" ? fallback : event)
+        result.eventLabel = kind == 2 ? "赞了我" : (kind == 1 ? "提到了我" : "回复了我")
+        return result
     }
     static func from(_ data: Node, forum: String = "") -> [Story] {
         let users = Member.index(data)

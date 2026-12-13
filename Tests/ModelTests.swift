@@ -10,7 +10,7 @@ func testModels(_ wire: Wire) throws {
         precondition((try? locked.protoBody(wire,name,[:])) == nil)
         precondition((try? enabled.protoBody(wire,name,[:])) != nil)
     }
-    precondition(Access.readRPCs.count == 22)
+    precondition(Access.readRPCs == Set(wire.schema.routes.keys).subtracting(["AddPost","AddPollPost"]))
     precondition(!Access.reads.contains("/c/c/forum/sign") && Access.reads.contains("/c/s/login"))
     let paths = try guest.protoBody(wire,"FrsPage",["kw":"苹果".encoded,"pn":1,"rn":90,"sort_type":-1])
     precondition(paths.0.path.hasSuffix("cmd=301001"))

@@ -9,7 +9,7 @@ struct Account: Codable, Identifiable, Equatable {
 enum Access {
     static let reads: Set<String> = [
         "/c/s/login", "/c/s/initNickname", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
-        "/c/u/feed/atme", "/c/u/feed/agreeme", "/c/f/post/threadstore", "/c/u/follow/followList",
+        "/c/u/feed/atme", "/c/f/post/threadstore", "/c/u/follow/followList",
         "/c/u/fans/page", "/c/f/forum/getforumlist", "/c/f/forum/like", "/c/f/forum/forumGuide",
         "/c/u/user/getUserBlackInfo", "/c/u/user/profile", "/mo/q/search/user", "/mo/q/search/forum",
         "/mo/q/search/thread", "/mo/q/newtopic/topicDetail", "/mo/q/newmoindex", "/dc/common/tbs"
@@ -18,7 +18,7 @@ enum Access {
         "Personalized", "UserLike", "HotThreadList", "TopicList", "ForumRecommend", "ForumGuide",
         "FrsPage", "ThreadList", "Profile", "PbPage", "PbFloor", "SearchSug", "GetForumDetail",
         "GetBawuInfo", "GetLevelInfo", "GetMemberInfo", "ForumRuleDetail", "UserPost", "GetUserInfo",
-        "GetUserByTiebaUid", "GetHistoryForum", "GeneralTabList"
+        "GetUserByTiebaUid", "GetHistoryForum", "GeneralTabList", "AgreeMe"
     ]
     static func check(_ read: Bool, safe: Bool, account: Account?) throws {
         if read { return }
@@ -51,7 +51,7 @@ struct Client {
     }()
     var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
     var clientID: String { "wappc_" + String(cuid.prefix(16)) }
-    func agent(_ version: String) -> String { "TiebaLite/1.8.9 (iPhone; iOS 27.0) tieba/" + version }
+    func agent(_ version: String) -> String { "TiebaLite/1.9.1 (iPhone; iOS 27.0) tieba/" + version }
 
     static func query(_ params: [String:String]) -> String {
         params.keys.sorted().map { $0.encoded + "=" + (params[$0] ?? "").encoded }.joined(separator: "&")
@@ -121,7 +121,7 @@ struct Client {
         let read = Access.readRPCs.contains(name)
         try Access.check(read, safe:safe, account:account)
         guard let rpc = wire.schema.routes[name] else { throw Failure("未知接口") }
-        let version = ["GetUserByTiebaUid","PbFloor"].contains(name) ? "22.10.1.0" : (read ? "12.52.1.0" : "12.35.1.0")
+        let version = ["GetUserByTiebaUid","PbFloor","AgreeMe"].contains(name) ? "22.10.1.0" : (read ? "12.52.1.0" : "12.35.1.0")
         var common: Object = [
             "_client_type":2, "_client_version":version, "_client_id":clientID, "_timestamp":now,
             "from":"1020031h", "cuid":cuid, "cuid_galaxy2":cuid, "net_type":1, "pversion":"1.0.3",
@@ -139,7 +139,7 @@ struct Client {
             body["common"] = common
         }
         let message = try wire.encode(rpc.request, ["data":body])
-        return (rpc, Self.multipart(message, token:name == "PbFloor" ? nil : account?.stoken), version)
+        return (rpc, Self.multipart(message, token:["PbFloor","AgreeMe"].contains(name) ? nil : account?.stoken), version)
     }
 
     func rpc(_ name: String, _ fields: Object = [:]) async throws -> Node {
@@ -268,9 +268,13 @@ extension Client {
         guard !ids.isEmpty else { throw Failure("请选择投票选项") }
         _ = try await rpc("AddPollPost",["thread_id":story.tid,"forum_id":story.fid.number,"options":ids.joined(separator:",")])
     }
-    func agree(_ story:Story, post:String = "", undo:Bool, dislike:Bool = false) async throws {
-        let params = ["thread_id":story.tid,"post_id":post.or(story.pid),"op_type":undo ? "1":"0",
-                      "obj_type":post.isEmpty ? "1":"3","agree_type":dislike ? "1":"2","forum_id":story.fid]
+    static func reaction(_ story:Story, post:String = "", nested:Bool = false, undo:Bool, dislike:Bool = false) -> [String:String] {
+        ["thread_id":story.tid,"post_id":post.or(story.pid),"op_type":undo ? "1":"0",
+         "obj_type":post.isEmpty ? "3" : (nested ? "2" : "1"),"agree_type":dislike ? "5":"2","forum_id":story.fid]
+    }
+    func agree(_ story:Story, post:String = "", nested:Bool = false, undo:Bool, dislike:Bool = false) async throws {
+        let params = Self.reaction(story,post:post,nested:nested,undo:undo,dislike:dislike)
+        guard story.tid.number > 0, params["post_id"]?.number ?? 0 > 0 else { throw Failure("无法获取目标楼层，请刷新帖子。") }
         _ = try await form("/c/c/agree/opAgree",params)
     }
     func bookmark(_ story:Story, mark:String = "") async throws {
@@ -325,10 +329,20 @@ extension Client {
                           "saveOrigin":original ? "1":"0","size":String(image.count),"small_flow_fname":bar,"width":String(width)]
             result = try await uploadPart("/c/s/uploadPicture",data:image.subdata(in:start..<end),name:"chunk",fields:fields)
         }
-        let id = result.text("picId","pic_id")
-        guard !id.isEmpty else { throw Failure("没有收到图片编号，草稿已保留") }
-        let info = result["picInfo"]["originPic"]
-        return "#(pic,\(id),\(info["width"].value.or(String(width))),\(info["height"].value.or(String(height))))"
+        return try Self.pictureTag(result,width:width,height:height)
+    }
+    static func pictureTag(_ result:Node,width:Int,height:Int) throws -> String {
+        let info = result["picInfo"].dict.isEmpty ? result["pic_info"] : result["picInfo"]
+        let id = result.text("picId","pic_id").or(info.text("picId","pic_id"))
+        guard !id.isEmpty, id != "0", !id.contains(where: { ",()\r\n".contains($0) }) else {
+            throw Failure("没有收到有效图片编号，草稿已保留")
+        }
+        for key in ["originPic","origin_pic","bigPic","big_pic","smallPic","small_pic"] {
+            let w = info[key]["width"].int, h = info[key]["height"].int
+            if w > 0 && h > 0 { return "#(pic,\(id),\(w),\(h))" }
+        }
+        guard width > 0 && height > 0 else { throw Failure("无法获取图片尺寸") }
+        return "#(pic,\(id),\(width),\(height))"
     }
     func publish(_ draft:Draft, content:String) async throws -> String {
         guard draft.uid == account?.id, draft.fid.number > 0, !draft.bar.isEmpty else { throw Failure("请重新确认发帖账号和目标贴吧") }

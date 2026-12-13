@@ -2,7 +2,7 @@ import Foundation
 
 let schema = try Schema.load(URL(fileURLWithPath: "iOS/Schema.json"))
 let wire = Wire(schema)
-precondition(schema.routes.count == 24 && schema.messages.count == 355)
+precondition(schema.routes.count == 25 && schema.messages.count == 360)
 for route in schema.routes.values {
     let request = try wire.encode(route.request, ["data": Object()])
     let decoded = try wire.decode(route.request, request)
@@ -23,5 +23,6 @@ for broken: [UInt8] in [[], [0], [0x80], [10,3,1], [8,0xff], [8]+Array(repeating
 }
 precondition("http://example.com/p".secureURL?.scheme == "https")
 precondition("javascript:alert(1)".secureURL == nil)
-print("PASS: 24 RPCs, 355 messages, Unicode, unknown fields, packed numbers, 64-bit IDs and malformed data")
+print("PASS: 25 RPCs, 360 messages, Unicode, unknown fields, packed numbers, 64-bit IDs and malformed data")
 try testModels(wire)
+try testUpdates(wire)

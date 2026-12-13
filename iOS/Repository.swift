@@ -12,6 +12,13 @@ struct Cursor {
     var tag = "", last = "", forumID = ""
     var pending = [String]()
     var hasMore = true
+    var seen = Set<String>()
+    var likesRequest: Object { ["id":last.or("0"),"rn":20,"scr_w":1179,"scr_h":2556,"scr_dip":3] }
+    mutating func advanceLikes(_ d: Node) {
+        let value = d["agree_list"].list.last?["id"].value ?? ""
+        hasMore = d["has_more"].yes && (UInt64(value) ?? 0) > 0 && value != last && seen.insert(value).inserted
+        last = value
+    }
 }
 struct Batch {
     var stories = [Story]()
@@ -22,6 +29,20 @@ struct Batch {
     var topics = [HotTopic]()
     var note = ""
     var recent: [String] = []
+}
+
+struct FloorPage {
+    let parent: Comment?
+    let children: [Comment]
+    let current, total: Int
+    init(_ data:Node, requested:Int) {
+        let item = Comment(data["post"])
+        parent = item.id.number > 0 ? item : nil
+        children = data["subpost_list"].list.map { Comment($0) }.filter { $0.id.number > 0 }.unique()
+        let pn = data["page"]["current_page"].int
+        current = pn > 0 ? pn : max(1,requested)
+        total = max(current,data["page"]["total_page"].int)
+    }
 }
 
 struct ThreadResult {
@@ -64,7 +85,7 @@ extension Client {
                 next.page = pn
                 next.pending = Array(c.pending.dropFirst(ids.count))
                 result.stories = Story.from(data,forum:name)
-                next.hasMore = !next.pending.isEmpty || c.hasMore
+                next.hasMore = c.hasMore
             } else {
                 let query: Object = ["kw":name.encoded,"pn":pn,"rn":90,"rn_need":30,"q_type":2,"load_type":load,
                                       "st_type":"recom_flist","with_group":1,"sort_type":sort,
@@ -134,13 +155,19 @@ extension Client {
             result.stories = rows.filter { !$0["is_deleted"].yes }.map { Story($0) }
             next.hasMore = rows.count >= 20
         case .messages(let kind):
-            let path = kind == 0 ? "replyme" : (kind == 1 ? "atme" : "agreeme")
-            let d = try await form("/c/u/feed/"+path,["pn":String(pn)])
-            result.stories = d.rows("reply_list","at_list","agree_list","like_list").map { Story($0,reply:true) }
-            next.hasMore = d["page"]["has_more"].yes
+            if kind == 2 {
+                let d = try await rpc("AgreeMe",c.likesRequest)
+                result.stories = d["agree_list"].list.compactMap { Story.notification($0,kind:kind) }
+                next.advanceLikes(d)
+            } else {
+                let path = kind == 0 ? "replyme" : "atme"
+                let d = try await form("/c/u/feed/"+path,["pn":String(pn)])
+                result.stories = d.rows("reply_list","at_list").compactMap { Story.notification($0,kind:kind) }
+                next.hasMore = d["page"]["has_more"].yes
+            }
         }
         result.stories = result.stories.filter { $0.tid.number > 0 }.unique()
-        if result.stories.isEmpty && next.pending.isEmpty { next.hasMore = false }
+        if result.stories.isEmpty && next.pending.isEmpty && feed != .messages(2) { next.hasMore = false }
         result.next = next
         return result
     }
@@ -173,9 +200,10 @@ extension Client {
                             more:meta["has_more"].yes || current < total,notice:posts.isEmpty ? data["partial_visible_toast"].value : "")
     }
 
-    func subcomments(_ story: Story, post: String, sub: String, page: Int) async throws -> ([Comment],Int) {
-        let data = try await rpc("PbFloor",["forum_id":story.fid.number,"kz":story.tid,"pid":post,"spid":sub.number,"pn":page])
-        return (data["subpost_list"].list.map { Comment($0) }.unique(),max(1,data["page"]["total_page"].int))
+    func subcomments(_ story: Story, post: String, sub: String, page: Int) async throws -> FloorPage {
+        let data = try await rpc("PbFloor",["forum_id":story.fid.number,"kz":story.tid,"pid":post.number,"spid":sub.number,
+            "pn":page,"scr_dip":3,"scr_h":2556,"scr_w":1179,"is_comm_reverse":0,"ori_ugc_type":0])
+        return FloorPage(data,requested:page)
     }
     func person(_ id: String) async throws -> Member {
         guard id.number > 0 else { throw Failure("用户 ID 无效") }

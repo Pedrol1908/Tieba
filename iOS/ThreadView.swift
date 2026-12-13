@@ -4,6 +4,7 @@ struct ThreadView:View {
     let tid:String
     let initialPID:String
     var bookmark = false
+    var initialSub = ""
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var story:Story?
@@ -25,8 +26,13 @@ struct ThreadView:View {
     @State private var jumpPage = false
     @State private var mutatingStory = false
     @State private var delete = false
-    @State private var selection:Comment?
-    @State private var subAnchor = ""
+    struct Selection: Identifiable {
+        let post: Comment, anchor: String
+        var id: String { post.id + ":" + anchor }
+    }
+    @State private var selection:Selection?
+    @State private var pendingDraft:Draft?
+    @State private var retryAction:(() async -> Void)?
     @State private var requestID = UUID()
     @State private var reload = 0
     var body: some View {
@@ -51,7 +57,7 @@ struct ThreadView:View {
                     if loading {
                         ProgressView().padding(35).frame(maxWidth:.infinity)
                     } else if !issue.isEmpty {
-                        StatusView(message:issue,compact:story != nil,retry:{ Task { await fetch(story == nil ? 1 : page+1,append:story != nil) } })
+                        StatusView(message:issue,compact:story != nil,retry:{ Task { await retryAction?() } })
                     } else if more {
                         MoreButton(key:"\(page)-\(posts.count)") { Task { await fetch(page+1,append:true) } }
                     } else if story != nil {
@@ -90,13 +96,21 @@ struct ThreadView:View {
                 started = true
                 order = (bookmark ? store.prefs.bookmarkDescending : store.prefs.descending) ? 1 : 0
                 authorOnly = bookmark ? store.prefs.bookmarkLZ : store.prefs.lz
-                await fetch(1,pid:initialPID)
+                await fetch(1,pid:initialPID,sub:initialSub)
             } else { await fetch(page,pid:active) }
         }
         .onDisappear { if let story { store.record(story,pid:active.or(target)) } }
-        .sheet(item:$selection) { post in
+        .sheet(item:$selection,onDismiss:{
+            if let pendingDraft {
+                self.pendingDraft = nil
+                store.compose(pendingDraft)
+            }
+        }) { item in
             if let story {
-                SubPostsView(story:story,parent:post,anchor:subAnchor)
+                SubPostsView(story:story,parent:item.post,anchor:item.anchor) { draft in
+                    pendingDraft = draft
+                    selection = nil
+                }
             }
         }
         .confirmationDialog("确定删除整个主题？此操作不可撤销。",isPresented:$delete,titleVisibility:.visible) {
@@ -182,11 +196,11 @@ struct ThreadView:View {
             } catch { store.alert = error.localizedDescription }
         }
     }
-    func show(_ post:Comment,sub:String = "") { subAnchor = sub; selection = post }
-    func fetch(_ pn:Int,pid:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false) async {
+    func show(_ post:Comment,sub:String = "") { selection = Selection(post:post,anchor:sub) }
+    func fetch(_ pn:Int,pid:String = "",sub:String = "",floor:Int = 0,append:Bool = false,prepend:Bool = false) async {
         if loading && (append || prepend) { return }
         let token = UUID()
-        requestID = token; loading = true; issue = ""
+        requestID = token; loading = true; issue = ""; retryAction = nil
         defer { if token == requestID { loading = false } }
         do {
             let response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,floor:floor)
@@ -209,7 +223,19 @@ struct ThreadView:View {
             total = response.total
             more = response.more && (!append || posts.count > oldCount)
             notice = response.notice
-            if pid.number > 0 || floor > 0 {
+            if sub.number > 0 {
+                var parent = posts.first { $0.id == pid || $0.children.contains(where: { $0.id == sub }) }
+                if parent == nil {
+                    let fallback = try? await store.client.subcomments(response.story,post:"",sub:sub,page:1)
+                    try Task.checkCancellation()
+                    guard requestID == token else { return }
+                    parent = fallback?.parent
+                }
+                if let parent {
+                    target = parent.id; active = parent.id
+                    show(parent,sub:sub)
+                } else { notice = "未能定位楼中楼，回复可能已被删除。" }
+            } else if pid.number > 0 || floor > 0 {
                 if let focus = posts.first(where:{ $0.id == pid || (floor > 0 && $0.floor == floor) }) {
                     target = focus.id; active = focus.id
                 } else if let parent = posts.first(where:{ $0.children.contains(where: { $0.id == pid }) }) {
@@ -217,7 +243,12 @@ struct ThreadView:View {
                 } else { notice = "已载入附近的楼层，目标回复可能不可见。" }
             }
             if !append { store.record(response.story,pid:active) }
-        } catch { if !Task.isCancelled && token == requestID { issue = error.localizedDescription } }
+        } catch {
+            if !Task.isCancelled && token == requestID {
+                issue = error.localizedDescription
+                retryAction = { await fetch(pn,pid:pid,sub:sub,floor:floor,append:append,prepend:prepend) }
+            }
+        }
     }
 }
 
@@ -228,10 +259,13 @@ struct PollView:View {
     @EnvironmentObject var store:Store
     @State private var checked = Set<String>()
     @State private var busy = false
-    var open:Bool { !ballot.voted && (ballot.deadline == 0 || ballot.deadline.date > Date()) && store.canWrite }
+    var open:Bool { ballot.accepting(at:Date()) && store.canWrite }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(ballot.title).font(.headline)
+            if !ballot.tips.isEmpty { Text(ballot.tips).font(.footnote).foregroundStyle(.secondary) }
+            if ballot.voted { Label("已参与",systemImage:"checkmark.seal").font(.footnote) }
+            else if !ballot.accepting(at:Date()) { Text("投票已结束或暂停").font(.footnote) }
             ForEach(ballot.options) { option in
                 Button {
                     if checked.contains(option.id) { checked.remove(option.id) }
@@ -241,6 +275,7 @@ struct PollView:View {
                     VStack(spacing:5) {
                         HStack {
                             if open { Image(systemName:checked.contains(option.id) ? "checkmark.circle.fill":"circle") }
+                            else if ballot.selected.contains(option.id) { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint) }
                             if let url = option.picture.secureURL {
                                 RemoteImage(url:url,size:180).frame(width:42,height:42).clipShape(.rect(cornerRadius:8))
                             }
@@ -256,6 +291,7 @@ struct PollView:View {
                 Spacer()
                 if open {
                     Button("投票") {
+                        guard open, !busy else { return }
                         busy = true
                         Task {
                             defer { busy = false }

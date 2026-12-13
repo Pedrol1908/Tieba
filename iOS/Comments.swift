@@ -7,6 +7,7 @@ struct CommentView: View {
     var parent = ""
     var open:()->Void = {}
     var refresh:()->Void = {}
+    var compose:((Draft)->Void)?
     @EnvironmentObject var store:Store
     @State private var deleting = false
     @State private var busy = false
@@ -113,14 +114,15 @@ struct CommentView: View {
         Task {
             defer { busy = false }
             do {
-                try await store.client.agree(story,post:post.id,undo:!down && isLiked,dislike:down)
+                try await store.client.agree(story,post:post.id,nested:!parent.isEmpty,undo:!down && isLiked,dislike:down)
                 liked = down ? false : !isLiked
             } catch { errorText = error.localizedDescription }
         }
     }
     func reply() {
-        store.compose(Draft(fid:story.fid,bar:story.bar,tid:story.tid,pid:parent.or(post.id),
-                            sub:parent.isEmpty ? "" : post.id,authorID:post.author.id,target:post.author.display))
+        let draft = Draft(fid:story.fid,bar:story.bar,tid:story.tid,pid:parent.or(post.id),
+                            sub:parent.isEmpty ? "" : post.id,authorID:post.author.id,target:post.author.display)
+        if let compose { compose(draft) } else { store.compose(draft) }
     }
 }
 
@@ -195,10 +197,14 @@ struct SubPostsView:View {
     let story:Story
     let parent:Comment
     let anchor:String
+    let compose:(Draft)->Void
     @EnvironmentObject var store:Store
     @Environment(\.dismiss) var dismiss
     @State private var children = [Comment]()
     @State private var page = 0
+    @State private var firstPage = 1
+    @State private var retryPage = 1
+    @State private var missing = false
     @State private var total = 1
     @State private var loading = false
     @State private var problem = ""
@@ -211,34 +217,57 @@ struct SubPostsView:View {
                             MemberRow(user:parent.author)
                             ContentView(parts:parent.body)
                         }.padding().frame(maxWidth:.infinity,alignment:.leading).background(Color(.secondarySystemBackground))
+                        if missing { Text("目标回复不可见或已被屏蔽").font(.footnote).foregroundStyle(.secondary).padding() }
+                        if firstPage > 1 {
+                            Button("加载上一页") { Task { await fetch(firstPage-1,prepend:true) } }
+                                .disabled(loading).padding().frame(maxWidth:.infinity)
+                        }
                         ForEach(children) { child in
                             if !store.prefs.blacklist.blocks(child.text,child.author) {
-                                CommentView(post:child,story:story,highlight:child.id == anchor,parent:parent.id,refresh:{ Task { await fetch(1) } })
+                                CommentView(post:child,story:story,highlight:child.id == anchor,parent:parent.id,refresh:{ Task { await fetch(1,reset:true) } },compose:compose)
                                     .id(child.id)
                                 Divider()
                             }
                         }
                         if loading { ProgressView().padding().frame(maxWidth:.infinity) }
-                        else if !problem.isEmpty { StatusView(message:problem,retry:{ Task { await fetch(page+1) } }) }
+                        else if !problem.isEmpty { StatusView(message:problem,retry:{ Task { await fetch(retryPage,reset:page == 0,prepend:retryPage < firstPage) } }) }
                         else if page < total { MoreButton(key:String(page)) { Task { await fetch(page+1) } } }
                         else if children.isEmpty { StatusView(message:"暂无回复") }
                     }
-                }.refreshable { await fetch(1) }
-                .task { await fetch(1); if !anchor.isEmpty { proxy.scrollTo(anchor,anchor:.top) } }
+                }.refreshable { await fetch(1,reset:true) }
+                .task {
+                    await fetch(1,reset:true)
+                    if !anchor.isEmpty && !missing {
+                        try? await Task.sleep(for:.milliseconds(140))
+                        if !Task.isCancelled { proxy.scrollTo(anchor,anchor:.top) }
+                    }
+                }
             }
             .navigationTitle("\(parent.floor) 楼的回复").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
-        }.onChange(of:store.draft?.id) { _,value in if value != nil { dismiss() } }
+        }
         .onChange(of:store.path) { _,_ in dismiss() }
     }
-    func fetch(_ pn:Int) async {
+    func fetch(_ pn:Int,reset:Bool = false,prepend:Bool = false) async {
         guard !loading else { return }
         loading = true; problem = ""
         defer { loading = false }
         do {
-            let (new,count) = try await store.client.subcomments(story,post:parent.id,sub:pn == 1 ? anchor:"",page:pn)
-            children = pn == 1 ? new : (children+new).unique()
-            total = new.isEmpty ? pn : count; page = pn
-        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+            let data = try await store.client.subcomments(story,post:parent.id,sub:reset ? anchor:"",page:pn)
+            try Task.checkCancellation()
+            if prepend {
+                children = (data.children+children).unique()
+                firstPage = data.current < firstPage ? data.current : 1
+                return
+            }
+            let previous = children.count
+            if reset {
+                firstPage = data.current
+                children = data.children
+                missing = !anchor.isEmpty && !children.contains { $0.id == anchor && !store.prefs.blacklist.blocks($0.text,$0.author) }
+            } else { children = (children+data.children).unique() }
+            page = data.current
+            total = data.children.isEmpty || (!reset && children.count == previous) ? page : data.total
+        } catch { if !Task.isCancelled { retryPage = pn; problem = error.localizedDescription } }
     }
 }

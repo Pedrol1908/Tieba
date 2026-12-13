@@ -191,7 +191,7 @@ struct FeedView: View {
                     StatusView(message:problem,compact:!rows.isEmpty,retry:{ Task { await fetch(rows.isEmpty) } })
                 } else if started {
                     if stories.isEmpty { StatusView(message:rows.isEmpty ? "暂无内容" : "当前内容已被屏蔽规则隐藏",compact:!rows.isEmpty) }
-                    if stories.isEmpty && !rows.isEmpty && (cursor.hasMore || !cursor.pending.isEmpty) {
+                    if stories.isEmpty && (cursor.hasMore || !cursor.pending.isEmpty) {
                         Button("继续查找") { Task { await fetch(false) } }.padding()
                     } else if cursor.hasMore || !cursor.pending.isEmpty {
                         MoreButton(key:String(count)) { Task { await fetch(false) } }
@@ -244,7 +244,7 @@ struct FeedView: View {
             guard token == id else { return }
             let updated = reset ? response.stories : (rows + response.stories).unique()
             cursor = response.next
-            if !reset && updated.count == rows.count && cursor.pending.isEmpty { cursor.hasMore = false }
+            if !reset && updated.count == rows.count && cursor.pending.isEmpty && feed != .messages(2) { cursor.hasMore = false }
             rows = updated
             note = response.note
             if reset { topics = response.topics; hotTabs = response.tabs }
@@ -281,6 +281,7 @@ struct StoryCard: View {
             Button { openStory() } label: {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:6) {
+                        if !story.eventLabel.isEmpty { LabelPill(text:story.eventLabel) }
                         if story.pinned { LabelPill(text:"置顶",color:.orange) }
                         if story.good { LabelPill(text:"精华",color:.pink) }
                         if story.ballot != nil { LabelPill(text:"投票",color:.indigo) }

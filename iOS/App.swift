@@ -5,20 +5,8 @@ import Security
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
+    case nested(String,String,String)
     case forumDetails(Bar), edit, drafts, about
-}
-enum SectionTab: String, Codable, CaseIterable, Identifiable {
-    case home = "首页", forums = "进吧", lookup = "查人", messages = "消息", me = "我的"
-    var id: Self { self }
-    var icon: String {
-        switch self {
-        case .home: "house"
-        case .forums: "square.grid.2x2"
-        case .lookup: "person.crop.circle.badge.magnifyingglass"
-        case .messages: "bubble.left.and.bubble.right"
-        case .me: "person"
-        }
-    }
 }
 struct Preferences: Codable {
     var safe = true, mirror = false, history = true, saveSearch = true, warn = false
@@ -97,16 +85,14 @@ enum Local {
     var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid) }
     var canWrite: Bool { account != nil && !prefs.safe }
     var tabs: [SectionTab] {
-        var list = prefs.tabs.filter { $0 != .messages || account != nil }
-        if !list.contains(.home) { list.insert(.home,at:0) }
-        if !list.contains(.me) { list.append(.me) }
-        return list
+        SectionTab.visible(prefs.tabs,signedIn:account != nil)
     }
     init() {
         let id = UserDefaults.standard.string(forKey:"installation") ?? (UUID().uuidString.replacingOccurrences(of:"-",with:"")+"|0")
         cuid = id
         UserDefaults.standard.set(id,forKey:"installation")
-        tab = tabs.contains(prefs.homepage) ? prefs.homepage : .home
+        prefs.tabs = SectionTab.visible(prefs.tabs,signedIn:true)
+        tab = prefs.homepage.resolved(in:tabs)
     }
     func switchTo(_ id:String) {
         if selected != id {
@@ -162,7 +148,8 @@ enum Local {
     }
     func open(_ story:Story) {
         let last = prefs.resume ? visits.first { $0.tid == story.tid }?.pid ?? "" : ""
-        path.append(.thread(story.tid,story.isReply ? story.pid : last))
+        if !story.subID.isEmpty { path.append(.nested(story.tid,story.parentID,story.subID)) }
+        else { path.append(.thread(story.tid,story.isReply ? story.pid : last)) }
     }
     func followURL(_ url:URL) -> Bool {
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -173,7 +160,10 @@ enum Local {
         let action = custom ? url.host : parts.first
         let id = parts.last ?? ""
         if action == "p" && id.number > 0 {
-            path.append(.thread(id,value("pid").or(url.fragment ?? ""))); return true
+            let sub = value("spid")
+            if sub.number > 0 { path.append(.nested(id,value("pid"),sub)) }
+            else { path.append(.thread(id,value("pid").or(url.fragment ?? ""))) }
+            return true
         }
         if action == "f" && !value("kw").isEmpty { path.append(.bar(value("kw"))); return true }
         if action == "user" && id.number > 0 { path.append(.profile(id)); return true }
@@ -274,6 +264,7 @@ struct RootView: View {
         switch route {
         case .bar(let name): ForumView(name:name)
         case .thread(let tid,let pid): ThreadView(tid:tid,initialPID:pid)
+        case .nested(let tid,let pid,let sub): ThreadView(tid:tid,initialPID:pid,initialSub:sub)
         case .savedThread(let tid,let pid): ThreadView(tid:tid,initialPID:pid,bookmark:true)
         case .profile(let uid): ProfileView(uid:uid)
         case .analysis(let uid): AnalysisView(uid:uid)

@@ -108,7 +108,7 @@ struct NavigationSettings:View {
                 Toggle("进吧显示最近访问",isOn:$store.prefs.showRecent)
                 Toggle("显示热帖",isOn:$store.prefs.showHot)
                 Toggle("显示关注动态",isOn:$store.prefs.showFollowing)
-                Picker("启动时打开",selection:$store.prefs.homepage) {
+                Picker("启动时打开",selection:Binding(get:{ store.prefs.homepage.resolved(in:store.tabs) },set:{ store.prefs.homepage = $0 })) {
                     ForEach(store.tabs) { tab in Text(tab.rawValue).tag(tab) }
                 }
             }
@@ -121,7 +121,8 @@ struct NavigationSettings:View {
                 ForEach([SectionTab.forums,.lookup,.messages]) { item in
                     Toggle(item.rawValue,isOn:Binding(get:{ store.prefs.tabs.contains(item) },set:{ on in
                         store.prefs.tabs.removeAll { $0 == item }
-                        if on { store.prefs.tabs.insert(item,at:max(1,store.prefs.tabs.count-1)) }
+                        if on { store.prefs.tabs.insert(item,at:max(0,store.prefs.tabs.count-1)) }
+                        else if store.prefs.homepage == item { store.prefs.homepage = .home }
                     }))
                 }
                 Button("恢复默认导航") { store.prefs.tabs = SectionTab.allCases; store.prefs.homepage = .home }
@@ -220,7 +221,7 @@ struct AboutView:View {
                 VStack(spacing:10) {
                     Image(systemName:"bubble.left.and.text.bubble.right.fill").font(.largeTitle).foregroundStyle(.tint)
                     Text("贴吧 Lite").font(.title2.bold())
-                    Text("iOS 1.8.9 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")").font(.caption)
+                    Text("iOS 1.9.1 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")").font(.caption)
                     Text("非官方第三方客户端，与百度公司无关。仅供学习交流，禁止商业用途。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.padding(.vertical).frame(maxWidth:.infinity)
             }
@@ -233,7 +234,7 @@ struct AboutView:View {
                 }
             }
             Section("致谢") {
-                Link("Aur5411 · TiebaApp 1.8.9",destination:URL(string:"https://github.com/Aur5411/TiebaApp")!)
+                Link("Aur5411 · TiebaApp 1.9.1",destination:URL(string:"https://github.com/Aur5411/TiebaApp")!)
                 Link("HuanCheng65 · TiebaLite",destination:URL(string:"https://github.com/HuanCheng65/TiebaLite")!)
                 Link("makise2060 · FluxTie",destination:URL(string:"https://github.com/makise2060/FluxTie")!)
                 Text("感谢上游贡献者、公开协议维护者、eztb 和参与反馈的用户。").font(.subheadline)

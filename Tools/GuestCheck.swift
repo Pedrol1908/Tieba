@@ -22,7 +22,7 @@ import Foundation
             let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
             if let post = thread.comments.first(where: { $0.count > 0 }) {
-                await check("PbFloor") { try await guest.subcomments(thread.story,post:post.id,sub:"",page:1).0.count }
+                await check("PbFloor") { try await guest.subcomments(thread.story,post:post.id,sub:"",page:1).children.count }
             }
             return min(first.stories.count,next.stories.count,thread.comments.count)
         }
