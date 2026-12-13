@@ -451,27 +451,96 @@ struct ContactsView:View {
     @State private var filter = ""
     @State private var errorText = ""
     @State private var info = ""
+    @State private var total:Int?
+    @State private var mutualOnly = false
+    @State private var failedPage:Int?
+    @State private var pending:Member?
+    @State private var changing = ""
+    private var ownFollowing:Bool { !fans && store.account?.id == uid }
+    private var visible:[Member] { ContactPage.filtered(people,query:filter,mutualOnly:ownFollowing && mutualOnly) }
     var body:some View {
         List {
-            if !info.isEmpty { Text(info).font(.caption).foregroundStyle(.secondary) }
-            ForEach(people.filter { filter.isEmpty || $0.display.localizedCaseInsensitiveContains(filter) }) { user in
-                NavigationLink(value:Route.profile(user.id)) { MemberRow(user:user) }
+            if let total {
+                LabeledContent(fans ? "粉丝总数" : "关注总数",value:String(total))
+                    .foregroundStyle(.secondary)
             }
+            if ownFollowing {
+                Picker("关注关系",selection:$mutualOnly) {
+                    Text("全部关注").tag(false)
+                    Text("互相关注").tag(true)
+                }.pickerStyle(.segmented)
+            }
+            if !info.isEmpty { Text(info).font(.caption).foregroundStyle(.secondary) }
+            ForEach(visible) { user in
+                HStack {
+                    NavigationLink(value:Route.profile(user.id)) { MemberRow(user:user) }
+                    if ownFollowing && store.canWrite && user.id != uid && !user.portrait.isEmpty {
+                        Button(user.followed ? (user.mutual ? "互相关注" : "已关注") : "关注") { pending = user }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(loading || !changing.isEmpty || !errorText.isEmpty)
+                            .accessibilityLabel(user.followed ? "取消关注 \(user.display)" : "关注 \(user.display)")
+                    }
+                }
+            }
+            if !changing.isEmpty { ProgressView("正在更新关注关系") }
+            if visible.isEmpty && !people.isEmpty && !loading { Text("已加载的用户中没有匹配项").foregroundStyle(.secondary) }
             if loading { ProgressView() }
-            else if !errorText.isEmpty { StatusView(message:errorText,retry:{ Task { await fetch(page+1) } }) }
-            else if more { Button("加载更多") { Task { await fetch(page+1) } } }
-            else if people.isEmpty { StatusView(message:"暂无可查看的用户") }
+            else if !errorText.isEmpty {
+                StatusView(message:errorText,retry:{ Task { await fetch(failedPage ?? 1) } })
+                if store.account == nil { Button("登录") { store.login = true } }
+            }
+            else if more { Button("加载更多") { Task { await fetch(page+1) } }.disabled(!changing.isEmpty) }
+            else if people.isEmpty && info.isEmpty { StatusView(message:"暂无可查看的用户") }
         }.navigationTitle(fans ? "粉丝":"关注").searchable(text:$filter,prompt:"筛选当前列表")
         .task { if page == 0 { await fetch(1) } }.refreshable { await fetch(1) }
+        .confirmationDialog("确认修改关注关系？",isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
+                            titleVisibility:.visible,presenting:pending) { user in
+            if user.followed {
+                Button("取消关注 \(user.display)",role:.destructive) { change(user) }
+            } else {
+                Button("关注 \(user.display)") { change(user) }
+            }
+        }
+    }
+    private func change(_ user:Member) {
+        guard ownFollowing,store.canWrite,!loading,changing.isEmpty,errorText.isEmpty,people.contains(user) else { return }
+        let session = store.writeSession,client = store.client
+        changing = user.id
+        Task {
+            defer { changing = "" }
+            guard store.writeSession == session,store.canWrite else { return }
+            do {
+                try await client.follow(user)
+                guard store.writeSession == session,let index = people.firstIndex(of:user) else { return }
+                people[index].followed.toggle()
+                if let count = total {
+                    if user.followed { total = max(0,count-1) }
+                    else if count < Int.max { total = count+1 }
+                }
+            } catch {
+                if store.writeSession == session {
+                    errorText = error.localizedDescription + " 请先刷新核对结果。"
+                    failedPage = 1
+                }
+            }
+        }
     }
     func fetch(_ pn:Int) async {
-        guard !loading else { return }
-        loading = true; errorText = ""
+        guard !loading,changing.isEmpty,pending == nil else { return }
+        let owner = store.selected
+        loading = true; errorText = ""; failedPage = nil
         defer { loading = false }
         do {
-            let (data,hasMore,tip) = try await store.client.contacts(uid,fans:fans,page:pn)
-            people = pn == 1 ? data : (people+data).unique()
-            page = pn; more = hasMore; info = tip
-        } catch { if !Task.isCancelled { errorText = error.localizedDescription } }
+            let result = try await store.client.contacts(uid,fans:fans,page:pn)
+            guard !Task.isCancelled,owner == store.selected else { return }
+            let rows = pn == 1 ? result.users : (people+result.users).unique()
+            guard pn == 1 || rows.count > people.count || !result.more else { throw Failure("列表出现重复页，请下拉刷新。") }
+            people = rows
+            page = pn; more = result.more
+            if pn == 1 || !result.tip.isEmpty { info = result.tip }
+            if pn == 1 || result.total != nil { total = result.total }
+        } catch {
+            if !Task.isCancelled,owner == store.selected { errorText = error.localizedDescription; failedPage = pn }
+        }
     }
 }

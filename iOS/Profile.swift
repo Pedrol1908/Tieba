@@ -60,10 +60,15 @@ struct ProfileView:View {
                 if store.canWrite && uid != store.selected {
                     Button(member.followed ? "取消关注":"关注用户",systemImage:member.followed ? "person.badge.minus":"person.badge.plus") {
                         busy = true
+                        let session = store.writeSession,client = store.client
                         Task {
                             defer { busy = false }
-                            do { try await store.client.follow(member); person?.followed.toggle() }
-                            catch { store.alert = error.localizedDescription }
+                            guard store.writeSession == session,store.canWrite else { return }
+                            do {
+                                try await client.follow(member)
+                                guard store.writeSession == session,person?.id == member.id else { return }
+                                person?.followed = !member.followed
+                            } catch { if store.writeSession == session { store.alert = error.localizedDescription } }
                         }
                     }.disabled(busy)
                 }

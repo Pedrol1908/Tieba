@@ -193,7 +193,7 @@ enum EntryPoint:Equatable {
 struct Member: Identifiable, Hashable {
     var id = "", name = "", username = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
     var level = 0, fans = 0, follows = 0, posts = 0, topics = 0, likes = 0, bars = 0
-    var followed = false
+    var followed = false, mutual = false
     var sex = 0
     var birthday = "", birthdayVisible = ""
     init(_ n: Node = Node()) {
@@ -213,7 +213,8 @@ struct Member: Identifiable, Hashable {
         topics = n["thread_num"].int
         likes = n.text("total_agree_num","agree_num").number
         bars = n["my_like_num"].int
-        followed = n["has_concerned"].yes || n["is_follow"].yes
+        mutual = n["has_concerned"].int == 2
+        followed = mutual || n["has_concerned"].yes || n["is_follow"].yes
         sex = n["sex"].int
         birthday = n["birthday_info"]["birthday_time"].value
         birthdayVisible = n["birthday_info"]["birthday_show_status"].value

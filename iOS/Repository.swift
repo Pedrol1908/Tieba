@@ -35,6 +35,37 @@ enum Feed: Hashable {
     case posts(String, Bool), bookmarks, messages(Int)
 }
 
+struct ContactPage {
+    let users:[Member], more:Bool, tip:String, total:Int?
+    init(_ data:Node, fans:Bool, page:Int, own:Bool) throws {
+        let meta = fans ? data["page"] : data
+        let number = meta[fans ? "current_page":"pn"].int
+        if number > 0 && number != page { throw Failure("列表页码不符，请下拉刷新。") }
+        tip = data["tips_text"].value.clean
+        total = Int(meta[fans ? "total_count":"total_follow_num"].value).flatMap { $0 >= 0 ? $0 : nil }
+        let rows = data[fans ? "user_list":"follow_list"]
+        if !(rows.raw is [Any]) && tip.isEmpty && total != 0 {
+            throw Failure("未收到可用的用户列表，请登录或刷新后重试。")
+        }
+        users = rows.list.compactMap { raw -> Member? in
+            var user = Member(raw)
+            guard user.id.number > 0 else { return nil }
+            if fans {
+                user.portrait = String(user.portrait.prefix { $0 != "?" })
+            } else if own { user.followed = true }
+            return user
+        }.unique()
+        more = meta["has_more"].yes && !users.isEmpty
+    }
+    static func filtered(_ members:[Member],query:String,mutualOnly:Bool) -> [Member] {
+        let key = query.clean
+        return members.filter { member in
+            (!mutualOnly || member.mutual) && (key.isEmpty || member.display.localizedCaseInsensitiveContains(key) ||
+                member.username.localizedCaseInsensitiveContains(key) || member.id == key)
+        }
+    }
+}
+
 struct Cursor {
     var page = 1, stamp = 0
     var tag = "", last = "", forumID = ""
@@ -359,10 +390,13 @@ extension Client {
         let d = try await web("/mo/q/search/forum",["word":word])["data"]
         return SearchResults.matches(d,listKey:"forum_list").map { Bar($0) }.filter { !$0.name.isEmpty }.unique()
     }
-    func contacts(_ id: String, fans: Bool, page: Int) async throws -> ([Member],Bool,String) {
-        let d = try await form(fans ? "/c/u/fans/page" : "/c/u/follow/followList",["uid":id,"pn":String(page)])
-        let users = d.rows("user_list","follow_list").map { Member($0) }.unique()
-        return (users,!users.isEmpty && (d["page"]["has_more"].yes || d["has_more"].yes),d["tips_text"].value)
+    func contacts(_ id: String, fans: Bool, page: Int) async throws -> ContactPage {
+        guard id.number > 0,page > 0 else { throw Failure("用户或页码无效") }
+        let own = id == account?.id
+        var params = ["pn":String(page)]
+        if !own { params["uid"] = id }
+        let d = try await form(fans ? "/c/u/fans/page" : "/c/u/follow/followList",params)
+        return try ContactPage(d,fans:fans,page:page,own:own)
     }
     func bars(_ uid: String, page: Int) async throws -> ([Bar],Bool) {
         if uid == account?.id {

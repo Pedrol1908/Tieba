@@ -31,8 +31,13 @@ final class TiebaUITests:XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout:35))
         XCTAssertTrue(send.exists)
         XCTAssertFalse(send.isEnabled)
-        tap(quality)
+        // SwiftUI exposes both the full settings row and its inset UISwitch as switches.
+        XCTAssertTrue(quality.waitForExistence(timeout:10))
+        let control = quality.switches.firstMatch
+        if control.exists { tap(control) }
+        else { quality.coordinate(withNormalizedOffset:CGVector(dx:0.87,dy:0.5)).tap() }
         XCTAssertTrue(element(app,"composer.reencoded").waitForExistence(timeout:10))
+        XCTAssertEqual(String(describing:quality.value ?? ""),"1")
         tap(second)
         XCTAssertTrue(second.waitForNonExistence(timeout:10))
         tap(element(app,"composer.remove.0"))

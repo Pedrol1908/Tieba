@@ -239,6 +239,7 @@ actor FixtureServer {
         try await client.bookmark(removed)
         print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
         try await testSigning(client:client,locked:locked,guest:guest)
+        try await testContacts(client:client,locked:locked,guest:guest)
         let total = await server.finish()
         print("PASS: \(total) offline transport responses, no real requests")
     }

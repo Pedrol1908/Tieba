@@ -10,11 +10,16 @@ assert digest == (ipa.parent/'SHA256SUMS').read_text().split()[0].lower(), 'dige
 with zipfile.ZipFile(ipa) as z:
     assert z.testzip() is None
     prefix = 'Payload/Tieba.app/'
-    assert all(f.startswith('Payload/') and '..' not in f.split('/') for f in z.namelist())
-    assert not any(f.endswith(('.mobileprovision','.p12','_CodeSignature/CodeResources')) for f in z.namelist())
+    names = z.namelist()
+    assert len(names) == len(set(names)), 'duplicate archive entry'
+    assert all(f.startswith('Payload/') and '..' not in f.split('/') and '\\' not in f for f in names)
+    assert not any('_CodeSignature' in f.split('/') or f.lower().endswith(
+        ('.mobileprovision','.p12','.pfx','.p8','.cer','.pem')) for f in names), 'unexpected signing files'
     info = plistlib.loads(z.read(prefix+'Info.plist'))
     assert info['CFBundleIdentifier']=='io.github.pedrol1908.tieba'
     assert info['CFBundleExecutable']=='Tieba'
+    assert set(info['UIDeviceFamily']) == {1, 2} and info['CFBundleSupportedPlatforms'] == ['iPhoneOS']
+    assert str(info['CFBundleVersion']).isdecimal() and int(info['CFBundleVersion']) > 0
     for key in ['CFBundleIcons','CFBundleIcons~ipad']:
         icons = info[key]
         assert icons['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
@@ -32,7 +37,7 @@ with zipfile.ZipFile(ipa) as z:
     assert z.read(prefix+'Assets.car')
     plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))
     data = z.read(prefix+'Tieba')
-    for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests']:
+    for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests','本地图片预览'.encode()]:
         assert forbidden not in data, 'debug/test component in release binary'
     magic,arch,subtype,kind,ncmds = struct.unpack_from('<5I',data)
     assert magic==0xfeedfacf and arch==0x0100000c and kind==2
@@ -42,11 +47,12 @@ with zipfile.ZipFile(ipa) as z:
     for _ in range(ncmds):
         cmd,size=struct.unpack_from('<II',data,pos)
         assert 8<=size<=len(data)-pos
+        assert cmd != 0x1d, 'LC_CODE_SIGNATURE found in the unsigned device binary'
         if cmd==0x32:
             platform,minimum,sdk=struct.unpack_from('<3I',data,pos+8)
             assert platform==2 and minimum==27<<16 and sdk>=minimum
             found=True
         pos+=size
-    assert found
+    assert found and pos == 32 + struct.unpack_from('<I',data,20)[0]
     print('Device arm64',info['DTSDKName'],'min',info['MinimumOSVersion'],'version',info['CFBundleShortVersionString'],'build',info['CFBundleVersion'])
     print('Verified resources, Mach-O, archive, executable mode and SHA256:',digest)

@@ -206,13 +206,13 @@ enum Local {
             if let checkedAt,Date().timeIntervalSince(checkedAt) < 86_400 { return }
         }
         checkingUpdate = true
+        checkedAt = Date()
         updateMessage = ""
         defer { checkingUpdate = false }
         do {
             let latest = try await AppRelease.check()
             try Task.checkCancellation()
             guard manual || prefs.checkPreviews == true else { return }
-            checkedAt = Date()
             availableUpdate = latest.build > AppRelease.currentBuild ? latest : nil
             if availableUpdate == nil { updateMessage = "已是最新构建" }
         } catch {

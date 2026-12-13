@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
 if [[ $# -ne 3 || ! "$1" =~ ^[A-Z0-9]{10}$ || ! "$2" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$ || ! "$3" =~ ^[1-9][0-9]*$ ]]; then
-  echo "Usage: bash Tools/signed_device.sh TEAMID1234 com.example.Tieba 25" >&2
+  echo "Usage: bash Tools/signed_device.sh TEAMID1234 com.example.Tieba BUILD_NUMBER" >&2
   exit 2
 fi
 if [[ "$(uname -s)" != Darwin ]]; then

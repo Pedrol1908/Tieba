@@ -28,11 +28,13 @@ if [[ $1 == install ]]; then
   exit 0
 fi
 if [[ $1 == interactions ]]; then
+  status=0
   xcodebuild -project Tieba.xcodeproj -scheme Tieba -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/sim \
     -parallel-testing-enabled NO -resultBundlePath build/Navigation.xcresult \
-    -only-testing:TiebaUITests -quiet test
+    -only-testing:TiebaUITests -quiet test || status=$?
   xcrun xcresulttool get test-results summary --path build/Navigation.xcresult | tee build/interactions.json
+  if [[ $status != 0 ]]; then exit "$status"; fi
   python3 - <<'PY'
 import json
 r=json.load(open('build/interactions.json'))

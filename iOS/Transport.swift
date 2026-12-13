@@ -32,9 +32,11 @@ struct AppRelease:Equatable {
         request.setValue("TiebaLite-iOS",forHTTPHeaderField:"User-Agent")
         request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
         let (data,response) = try await session.data(for:request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200,data.count < 4 * 1024 * 1024 else {
-            throw Failure("无法从 GitHub 检查更新，请稍后再试或打开版本页面。")
+        guard let http = response as? HTTPURLResponse else { throw Failure("未收到 GitHub 的版本信息。") }
+        guard http.statusCode == 200 else {
+            throw Failure("GitHub 版本检查失败（HTTP \(http.statusCode)）。请稍后重试或打开「版本与更新」。")
         }
+        guard data.count < 4 * 1024 * 1024 else { throw Failure("版本信息过大，请打开「版本与更新」。") }
         return try newest(in:Node(json:data))
     }
 }
@@ -453,8 +455,10 @@ extension Client {
         _ = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
     }
     func follow(_ user:Member) async throws {
-        guard !user.portrait.isEmpty else { throw Failure("未获取到用户标识") }
-        _ = try await form(user.followed ? "/c/c/user/unfollow":"/c/c/user/follow",["portrait":user.portrait,"authsid":"null"])
+        guard user.id.number > 0,user.id != account?.id,!user.portrait.clean.isEmpty else { throw Failure("请核对目标用户") }
+        var fields = ["portrait":user.portrait,"authsid":"null","from_type":"2","in_live":"0"]
+        if user.followed { fields["timestamp"] = String(now) }
+        _ = try await form(user.followed ? "/c/c/user/unfollow":"/c/c/user/follow",fields)
     }
     func limits(_ uid:String) async throws -> InteractionLimits {
         guard account != nil, uid.number > 0, uid != account?.id else { throw Failure("请确认当前账号与目标用户") }

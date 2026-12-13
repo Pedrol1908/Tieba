@@ -72,12 +72,14 @@ jobs:
         timeout-minutes: 6
         run: bash Tools/simulator.sh install
       - name: Test launch
+        id: iphone
         timeout-minutes: 18
         run: bash Tools/simulator.sh launch
       - name: Test navigation, share preview, editor and settings with real UI controls
         timeout-minutes: 20
         run: bash Tools/simulator.sh interactions
       - name: Check iPad home, thread and link preview
+        if: "!cancelled() && steps.iphone.outcome == 'success'"
         timeout-minutes: 18
         run: bash Tools/simulator.sh tablet
       - uses: actions/upload-artifact@v6
