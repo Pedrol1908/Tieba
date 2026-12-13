@@ -27,16 +27,25 @@ if [[ $1 == install ]]; then
   xcrun simctl install "$device" "$app"
   exit 0
 fi
+xcrun swiftc Tools/ScreenCheck.swift -o build/check-screen
 for screen in home forum thread nested lookup settings theme emotes search; do
   if [[ "$screen" == forum ]]; then xcrun simctl ui "$device" appearance dark; fi
   if [[ "$screen" == lookup ]]; then xcrun simctl ui "$device" appearance light; fi
   SIMCTL_CHILD_TIEBA_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee -a build/launch.txt
   case "$screen" in
-    lookup|settings|theme|emotes) sleep 5 ;;
+    lookup|settings|theme|emotes) sleep 9 ;;
     nested|search) sleep 23 ;;
     *) sleep 15 ;;
   esac
-  xcrun simctl io "$device" screenshot "build/$screen.png"
+  for attempt in 1 2 3 4; do
+    xcrun simctl io "$device" screenshot "build/$screen.png"
+    if build/check-screen "build/$screen.png"; then break; fi
+    if [[ "$attempt" == 4 ]]; then
+      echo "Blank simulator screen: $screen" >&2
+      exit 1
+    fi
+    sleep 8
+  done
   pid=$(awk -F': ' '/io.github.pedrol1908.tieba/ {print $2}' build/launch.txt | tail -1)
   ps -p "$pid" -o pid=,comm= | tee -a build/process.txt
 done

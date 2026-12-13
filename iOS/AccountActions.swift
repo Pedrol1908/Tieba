@@ -346,7 +346,7 @@ private struct AvatarEditor:View {
     @State private var full:UIImage?
     private func crop(_ side:CGFloat, _ delta:CGSize) -> CGRect {
         let offset = CGSize(width:shift.width + delta.width/side,height:shift.height + delta.height/side)
-        return AvatarCrop(source:CGSize(width:source.width,height:source.height),scale:scale,shift:offset).square
+        return AvatarCrop(source:CGSize(width:CGFloat(source.width),height:CGFloat(source.height)),scale:scale,shift:offset).square
     }
     var body:some View {
         NavigationStack {

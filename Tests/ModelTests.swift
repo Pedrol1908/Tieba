@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 func testModels(_ wire: Wire) throws {
     let guest = Client(account:nil,safe:true,useMirror:false,cuid:"TEST|0")

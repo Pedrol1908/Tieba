@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 extension String {
     var plain: String {
