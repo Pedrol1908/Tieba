@@ -65,6 +65,7 @@ struct ThreadView:View {
                     }
                 }.frame(maxWidth:840).frame(maxWidth:.infinity)
             }
+            .background { ReadingBackground(grouped:false) }
             .refreshable { await fetch(1) }
             .onChange(of:target) { _,pid in
                 if !pid.isEmpty {

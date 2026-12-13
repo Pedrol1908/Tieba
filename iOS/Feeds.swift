@@ -204,7 +204,7 @@ struct FeedView: View {
                 }
             }.frame(maxWidth:980).padding(.vertical,10).frame(maxWidth:.infinity)
         }
-        .background(Color(.systemGroupedBackground))
+        .background { ReadingBackground() }
         .refreshable { await fetch(true) }
         .sheet(item:$feedback) { story in
             FeedbackView(story:story) { rows.removeAll { $0.id == story.id } }

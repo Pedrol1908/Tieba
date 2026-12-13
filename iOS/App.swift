@@ -5,7 +5,7 @@ import Security
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
-    case nested(String,String,String), nickname(String)
+    case nested(String,String,String), nickname(String), inbox, theme
     case forumDetails(Bar), edit, drafts, about
 }
 struct Preferences: Codable {
@@ -22,7 +22,11 @@ struct Preferences: Codable {
     var darkenImages = true, showUsername = false, showRecent = true, blockVideos = false
     var onlyFollowing = false, refreshButton = false, stickySort = 0, barSort = 0
     var bookmarkLZ = false, bookmarkDescending = false, browser = 0, showRecommended = true
-    var accent: Color { [.blue,.teal,.indigo,.orange,.pink,.green,.purple][min(max(tint,0),6)] }
+    var theme:ThemeOptions?
+    var accent: Color {
+        if let theme, theme.enabled { return theme.color }
+        return [.blue,.teal,.indigo,.orange,.pink,.green,.purple][min(max(tint,0),6)]
+    }
 }
 enum Keychain {
     private static var base: [String:Any] {
@@ -63,6 +67,7 @@ enum Local {
 
 @MainActor final class Store: ObservableObject {
     @Published var path = [Route]()
+    @Published var wallpaper = UIImage(contentsOfFile:ThemeOptions.file.path)
     @Published var prefs = Local.read("preferences",Preferences()) { didSet { Local.save("preferences",prefs) } }
     @Published var visits = Local.read("visits",[Visit]()) { didSet { Local.save("visits",visits) } }
     @Published var recent = Local.read("recent",[String]()) { didSet { Local.save("recent",recent) } }
@@ -243,6 +248,16 @@ struct RootView: View {
                 if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first {
                     store.path = [.thread(first.tid,"")]
                 }
+            case "nested":
+                if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first,
+                   let thread = try? await store.client.thread(first.tid,pid:"",page:1,authorOnly:false,order:0),
+                   let post = thread.comments.first(where: { $0.count > 0 }),
+                   let child = try? await store.client.subcomments(thread.story,post:post.id,sub:"",page:1).children.first {
+                    store.path = [.nested(first.tid,post.id,child.id)]
+                }
+            case "theme": store.path = [.theme]
+            case "emotes": store.draft = Draft(bar:"苹果",tid:"1")
+            case "search": store.path = [.search("苹果","手机")]
             case "lookup": store.tab = .lookup
             case "settings": store.path = [.settings]
             default: break
@@ -272,6 +287,8 @@ struct RootView: View {
         case .bars(let uid): BarList(uid:uid)
         case .search(let name,let query): SearchView(forum:name,initial:query)
         case .nickname(let query): SearchView(forum:"",initial:query,initialKind:2)
+        case .inbox: MessagesView().navigationTitle("我的消息")
+        case .theme: ThemeView()
         case .topics: TopicsView()
         case .list(let feed,let title): FeedView(feed:feed).navigationTitle(title)
         case .settings: SettingsView()

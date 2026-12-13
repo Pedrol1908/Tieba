@@ -131,7 +131,12 @@ struct Composer:View {
     @State private var progress = ""
     @State private var emojis = false
     @State private var selection:TextSelection?
-    init(initial:Draft) { _draft = State(initialValue:initial) }
+    init(initial:Draft) {
+        _draft = State(initialValue:initial)
+        #if DEBUG && targetEnvironment(simulator)
+        _emojis = State(initialValue:ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "emotes")
+        #endif
+    }
     var body:some View {
         NavigationStack {
             Form {

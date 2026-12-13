@@ -134,6 +134,7 @@ struct ContentView: View {
     @EnvironmentObject var store:Store
     @State private var gallery:GallerySelection?
     @State private var emotesLoaded = false
+    @State private var browser:BrowserPage?
     var images:[String] { parts.map(\.image).filter { $0.secureURL != nil } }
     private var blocks:[Block] {
         var out:[Block] = [], line = AttributedString(), pic = 0
@@ -175,7 +176,14 @@ struct ContentView: View {
                 case let .text(text):
                     text.font(.system(size:17 * store.prefs.fontScale)).lineSpacing(5)
                         .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-                        .environment(\.openURL,OpenURLAction { url in store.followURL(url) ? .handled : .systemAction })
+                        .environment(\.openURL,OpenURLAction { url in
+                            if store.followURL(url) { return .handled }
+                            if store.prefs.browser == 1, let safe = url.absoluteString.secureURL {
+                                browser = BrowserPage(url:safe)
+                                return .handled
+                            }
+                            return .systemAction
+                        })
                 case let .photo(index):
                     if links.indices.contains(index) {
                         Button {
@@ -194,6 +202,7 @@ struct ContentView: View {
                 if await Emoticons.learn(parts) { emotesLoaded.toggle() }
             }
         }.fullScreenCover(item:$gallery) { item in GalleryView(selection:item) }
+        .sheet(item:$browser) { page in BrowserView(page:page).ignoresSafeArea() }
     }
 }
 private struct AnimatedPhoto:UIViewRepresentable {

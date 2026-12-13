@@ -53,6 +53,11 @@ import Foundation
             return min(first.stories.count,next.stories.count,thread.comments.count)
         }
         await check("HotThreadList") { try await guest.load(.hot("1"),cursor:Cursor()).stories.count }
+        await check("Search threads") { try await guest.load(.search("苹果","",1,true),cursor:Cursor()).stories.count }
+        await check("Topic detail") {
+            guard let topic = try await guest.topics().first else { return 0 }
+            return try await guest.load(.topic(topic),cursor:Cursor()).stories.count
+        }
         await check("Search in forum") { try await guest.load(.search("手机","苹果",1,false),cursor:Cursor()).stories.count }
         await check("Search forums") { try await guest.findForums("苹果").count }
         await check("Search users") { try await guest.findUsers("百度").count }

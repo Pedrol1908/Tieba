@@ -29,6 +29,8 @@ struct SettingsView:View {
                     let names = ["蓝色","青色","靛蓝","橙色","粉色","绿色","紫色"]
                     ForEach(names.indices,id:\.self) { i in Text(names[i]).tag(i) }
                 }
+                .disabled(store.prefs.theme?.enabled == true)
+                row("颜色与背景","paintpalette",.theme)
                 Toggle("顶栏着色",isOn:$store.prefs.tintedBar)
                 Toggle("双列列表",isOn:$store.prefs.twoColumns)
                 Toggle("紧凑模式",isOn:$store.prefs.compact)
@@ -74,6 +76,10 @@ struct SettingsView:View {
                             } else { store.alert = "请在系统设置中开启通知权限" }
                         }
                     }))
+                }
+                Picker("帖子中的网页链接",selection:$store.prefs.browser) {
+                    Text("系统浏览器").tag(0)
+                    Text("应用内浏览").tag(1)
                 }
                 Toggle("无痕浏览",isOn:$store.prefs.privateHistory)
                 Toggle("记录浏览历史",isOn:$store.prefs.history)

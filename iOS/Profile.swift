@@ -202,7 +202,7 @@ struct MyView:View {
                     row("我的粉丝","person.2.fill",.contacts(a.id,true))
                     Button {
                         if store.tabs.contains(.messages) { store.tab = .messages }
-                        else { store.path.append(.list(.messages(0),"回复我的")) }
+                        else { store.path.append(.inbox) }
                     } label: { Label("我的消息",systemImage:"bell") }.badge(store.unread)
                 }
                 Section("我的内容") {
