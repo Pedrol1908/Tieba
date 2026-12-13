@@ -55,7 +55,7 @@ jobs:
   simulator:
     if: inputs.simulator || contains(github.event.head_commit.message, '[sim]')
     runs-on: xcode-27
-    timeout-minutes: 52
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v6
         with:
@@ -77,6 +77,9 @@ jobs:
       - name: Test tab restoration and settings with real UI controls
         timeout-minutes: 20
         run: bash Tools/simulator.sh interactions
+      - name: Check iPad home, thread and link preview
+        timeout-minutes: 18
+        run: bash Tools/simulator.sh tablet
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -86,6 +89,8 @@ jobs:
             build/launch.txt
             build/devices.json
             build/process.txt
+            build/ipad-launch.txt
+            build/ipad-process.txt
             build/interactions.json
             build/Navigation.xcresult
           if-no-files-found: warn

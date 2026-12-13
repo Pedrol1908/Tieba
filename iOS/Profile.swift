@@ -262,6 +262,7 @@ struct MessagesView:View {
 struct AccountsView:View {
     @EnvironmentObject var store:Store
     @State private var removing:Account?
+    @State private var initialize = false
     var body:some View {
         List {
             Section {
@@ -282,6 +283,9 @@ struct AccountsView:View {
                 Button("添加百度账号",systemImage:"person.badge.plus") { store.login = true }
                 if store.account != nil {
                     Button("验证并刷新当前账号") { Task { await store.refreshAccount(force:true) } }.disabled(store.checkingSession)
+                    if store.canWrite {
+                        Button("初始化贴吧昵称") { initialize = true }.disabled(store.checkingSession)
+                    }
                     if store.checkingSession { ProgressView("正在确认登录状态") }
                     if !store.sessionNote.isEmpty { Text(store.sessionNote).font(.footnote).foregroundStyle(.secondary) }
                     Button("切换为游客") { store.switchTo("") }
@@ -290,7 +294,21 @@ struct AccountsView:View {
             } footer: {
                 Text("登录凭据保存在本机钥匙串。左滑移除账号将同时删除该账号的文字草稿。")
             }
+            Section {
+                Toggle("同步贴吧客户端配置",isOn:Binding(get:{ store.prefs.syncClient == true },set:{ store.prefs.syncClient = $0 }))
+                if store.prefs.syncClient == true {
+                    if let config = store.config { Text("上次同步 \(config.updated.formatted())").font(.footnote) }
+                    if store.syncing { ProgressView("同步中") }
+                    else { Button("立即同步") { Task { await store.syncConfiguration(manual:true) } } }
+                    if !store.syncNote.isEmpty { Text(store.syncNote).font(.footnote).foregroundStyle(.secondary) }
+                }
+            } footer: {
+                Text("开启后，前台运行时可向百度同步客户端配置。同步使用本应用生成的安装标识，不包含账号凭据。关闭后清除已同步的配置。")
+            }
         }.navigationTitle("账号管理")
+        .confirmationDialog("为当前账号初始化贴吧昵称？",isPresented:$initialize,titleVisibility:.visible) {
+            Button("初始化昵称") { Task { await store.initializeNickname() } }
+        } message: { Text("此操作会向贴吧提交请求，可能会更改尚未设置的昵称。") }
         .confirmationDialog("移除本机登录信息和关联草稿？",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible) {
             if let a = removing { Button("移除 \(a.name)",role:.destructive) { store.removeAccount(a.id) } }
         }

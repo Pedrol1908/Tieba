@@ -428,6 +428,10 @@ struct StoryCard: View {
             Button("打开帖子",systemImage:"arrow.up.right") { openStory() }
             if let link = story.link.secureURL { ShareLink(item:link) }
             Button("复制标题",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.title }
+            if story.isReply {
+                Button("查看原帖",systemImage:"text.bubble") { store.path.append(.thread(story.tid,"")) }
+                if !story.detail.isEmpty { Button("复制回复",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.detail } }
+            }
             if !story.author.id.isEmpty {
                 Button("屏蔽作者",systemImage:"person.slash") { store.prefs.blacklist.members[story.author.id] = story.author.display }
             }

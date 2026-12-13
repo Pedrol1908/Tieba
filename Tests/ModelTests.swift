@@ -13,6 +13,28 @@ func testModels(_ wire: Wire) throws {
     }
     precondition(Access.readRPCs == Set(wire.schema.routes.keys).subtracting(["AddPost","AddPollPost"]))
     precondition(!Access.reads.contains("/c/c/forum/sign") && Access.reads.contains("/c/s/login"))
+    let login = try locked.formFields("/c/s/login",[:])
+    precondition(login["bdusstoken"] == "test-account|" && login["BDUSS"] == nil && login["stoken"] == "test-token")
+    precondition((try? locked.formFields("/c/s/initNickname",[:])) == nil)
+    precondition((try? guest.formFields("/c/s/initNickname",[:])) == nil)
+    let initFields = try enabled.formFields("/c/s/initNickname",[:])
+    precondition(initFields["BDUSS"] == "test-account")
+    var refreshed = account
+    refreshed.mergeProfile(Node(["user":["id":"2","nameShow":"错号"]]))
+    precondition(refreshed == account)
+    refreshed.mergeProfile(Node(["user":["id":"1","nameShow":"乙","portrait":"图片"]]))
+    precondition(refreshed.name == "乙" && refreshed.portrait == "图片" && refreshed.id == account.id)
+    let config = try ClientConfiguration(Node(["client":["client_id":"test-client_1"],"wl_config":["sample_id":"10,20"]]))
+    var synced = guest
+    synced.configuration = config; synced.activeTime = 123
+    let discovery = try synced.formFields("/c/s/sync",[:])
+    precondition(discovery["BDUSS"] == nil && discovery["stoken"] == nil && discovery["tbs"] == nil)
+    precondition((try? locked.formFields("/c/s/sync",[:])) == nil)
+    precondition((try? ClientConfiguration(Node(["client":["client_id":"not\nvalid"]]))) == nil)
+    let syncedRead = try synced.formFields("/c/s/searchpost",[:])
+    precondition(syncedRead["sample_id"] == "10,20" && syncedRead["_client_id"] == config.id && syncedRead["active_timestamp"] == "123")
+    _ = try synced.protoBody(wire,"FrsPage",["kw":"测试".encoded])
+    print("PASS: account refresh identity, read-only nickname guard and isolated client configuration")
     let paths = try guest.protoBody(wire,"FrsPage",["kw":"苹果".encoded,"pn":1,"rn":90,"sort_type":-1])
     precondition(paths.0.path.hasSuffix("cmd=301001"))
     precondition("分享 #123456789# 用户".tiebaID == "123456789")
@@ -22,8 +44,18 @@ func testModels(_ wire: Wire) throws {
         ["id":110,"ala_info":["title":"推广"]],["id":100,"title":"重复"]]])
     let items = Story.from(result).unique()
     precondition(items.count == 1 && items.first?.author.name == "甲" && items.first?.detail == "内容")
-    let mirror = Story(Node(["postId":"1","threadId":"10","cid":"513","title":"楼中楼"]),reply:true)
-    precondition(mirror.pid == "513" && mirror.link.hasSuffix("?pid=513#513"))
+    let owner = Member(Node(["id":"99","nameShow":"甲","portrait":"测试"]))
+    let mirror = Story.mirrorReply(Node(["postId":"1","threadId":"10","cid":"513","content":"原文","replyTo":"乙"]),author:owner)!
+    precondition(mirror.pid == "513" && mirror.link.hasSuffix("?pid=513#513") && mirror.author == owner)
+    precondition(mirror.subID.isEmpty && mirror.parentID.isEmpty && mirror.detail == "回复 乙：原文")
+    let fallback = Story.mirrorReply(Node(["postId":"1","threadId":"10","cid":"0"]),author:owner)!
+    precondition(fallback.pid == "1" && [fallback,mirror].unique().count == 2)
+    let replies:[Object] = [["post_id":"513","post_type":0,"post_content":[["text":"普通楼层"]]],
+                            ["post_id":"516","post_type":1,"post_content":[["text":"楼中楼"]]]]
+    let grouped = Story.userPosts(Node(["thread_id":"10","post_id":"1","content":replies] as Object),replies:true)
+    precondition(grouped.count == 2 && grouped[0].detail == "普通楼层" && grouped[0].pid == "513" && grouped[0].subID.isEmpty)
+    precondition(grouped[1].pid == "516" && grouped[1].subID == "516" && grouped[1].parentID.isEmpty)
+    print("PASS: archived cids resolve to regular floors, grouped official replies use per-item post types")
     for (parent,child) in [("",""),("31",""),("31","19")] {
         let draft = Draft(uid:"1",fid:"2",bar:"测试",tid:"91",pid:parent,sub:child,authorID:"123")
         let payload = enabled.replyFields(draft,content:"回复")

@@ -90,6 +90,14 @@ import Foundation
             print("EMOTES available",found,"expected",rows.count)
             return found == rows.count ? found : 0
         }
+        await check("Anonymous client configuration") {
+            let config = try await guest.syncedConfiguration()
+            return config.id.isEmpty ? 0 : 1
+        }
+        await check("Published iOS releases") {
+            let version = try await AppRelease.check()
+            return version.build > 0 ? 1 : 0
+        }
         print("GUEST successful checks",passes)
         if passes == 0 { throw Failure("网络检查全部失败") }
     }

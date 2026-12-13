@@ -86,7 +86,8 @@ struct LoginView:View {
             session.pending = true
             defer { session.pending = false }
             do {
-                let client = Client(account:a,safe:true,useMirror:false,cuid:store.cuid)
+                let client = Client(account:a,safe:true,useMirror:false,cuid:store.cuid,
+                    configuration:store.client.configuration,activeTime:store.client.activeTime)
                 let verified = try await client.validated()
                 try Task.checkCancellation()
                 try store.store(verified)

@@ -28,6 +28,7 @@ struct Preferences: Codable {
     var preserveImageFile:Bool?
     var suppressSafeNotice:Bool?
     var checkPreviews:Bool?
+    var syncClient:Bool?
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
     var blacklist = FilterRules()
     var tail = "", useTail = false, rememberDrafts = true
@@ -112,6 +113,10 @@ enum Local {
     @Published var availableUpdate:AppRelease?
     @Published var checkingUpdate = false
     @Published var updateMessage = ""
+    @Published var syncing = false
+    @Published var syncNote = ""
+    @Published private(set) var config = Local.read("tiebaClientConfig",Optional<ClientConfiguration>.none)
+    private var activeTime = Int(Date().timeIntervalSince1970 * 1000)
     private var checkedAt:Date?
     @Published var manualSigning = false
     @Published private(set) var wifi = false
@@ -121,7 +126,8 @@ enum Local {
     var preferOriginal:Bool { imageMode.preferOriginal(wifi:wifi) }
     let cuid: String
     var account: Account? { accounts.first { $0.id == selected } }
-    var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid) }
+    var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid,
+                               configuration:prefs.syncClient == true ? config : nil,activeTime:activeTime) }
     var canWrite: Bool { account != nil && !prefs.safe }
     var tabs: [SectionTab] {
         SectionTab.pages(order:prefs.tabs,hidden:prefs.hiddenTabs ?? [],signedIn:account != nil)
@@ -194,6 +200,40 @@ enum Local {
         } catch {
             if !Task.isCancelled { updateMessage = error.localizedDescription }
         }
+    }
+    func syncConfiguration(manual:Bool = false) async {
+        guard prefs.syncClient == true else {
+            config = nil; syncNote = ""
+            UserDefaults.standard.removeObject(forKey:"tiebaClientConfig")
+            return
+        }
+        guard !syncing, manual || config == nil || Date().timeIntervalSince(config?.updated ?? .distantPast) > 86_400 else { return }
+        syncing = true; syncNote = ""
+        defer { syncing = false }
+        do {
+            let latest = try await client.syncedConfiguration()
+            try Task.checkCancellation()
+            guard prefs.syncClient == true else { return }
+            Local.save("tiebaClientConfig",latest)
+            config = latest
+        } catch {
+            if !Task.isCancelled && prefs.syncClient == true { syncNote = "未能同步配置，继续使用本机配置。" + error.localizedDescription }
+        }
+    }
+    func becameActive() {
+        activeTime = Int(Date().timeIntervalSince1970 * 1000)
+        if prefs.syncClient == true { Task { await syncConfiguration() } }
+    }
+    func initializeNickname() async {
+        guard let selectedAccount = account,canWrite,!checkingSession else { return }
+        checkingSession = true; sessionNote = ""
+        defer { checkingSession = false }
+        do {
+            let updated = try await client.initializeNickname()
+            guard selectedAccount == account else { return }
+            try store(updated,activate:false)
+            sessionNote = "已从贴吧更新昵称"
+        } catch { if selectedAccount == account { sessionNote = error.localizedDescription } }
     }
     func refreshAccount(force:Bool = false) async {
         guard let current = account, !checkingSession else { return }
@@ -361,9 +401,11 @@ struct RootView: View {
             Button("好",role:.cancel) {}
         } message: { Text(store.alert) }
         .task(id:store.selected) { await store.refreshAccount(); await store.updateInbox() }
-        .task(id:store.prefs.checkPreviews) { await store.checkUpdate() }
+        .onChange(of:store.prefs.checkPreviews) { _,_ in Task { await store.checkUpdate() } }
+        .onChange(of:store.prefs.syncClient) { _,_ in Task { await store.syncConfiguration() } }
         .onChange(of:phase,initial:true) { _,phase in
             if phase == .active {
+                store.becameActive()
                 Task { await store.runScheduled(); await store.refreshAccount(); await store.updateInbox() }
                 if store.prefs.checkPreviews == true { Task { await store.checkUpdate() } }
             }
@@ -399,6 +441,7 @@ struct RootView: View {
             case "icons": store.path = [.icons]
             case "emotes": store.draft = Draft(bar:"苹果",tid:"1")
             case "search": store.path = [.search("苹果","手机")]
+            case "preview": store.path = [.search("","")]
             case "lookup": store.tab = .lookup
             case "settings": store.path = [.settings]
             default: break

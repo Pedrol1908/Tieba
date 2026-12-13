@@ -116,6 +116,31 @@ enum ImageLoadMode:Int,Codable,CaseIterable {
 enum EntryPoint:Equatable {
     case thread(String,String,String), forum(String), profile(String), messages(Int)
     case favorites, search(String), history, sign
+    static func shared(_ text:String) -> EntryPoint? {
+        let value = text.clean
+        guard !value.isEmpty else { return nil }
+        if !value.contains(where:\.isWhitespace),let url = URL(string:value),let entry = parse(url) { return entry }
+        let ends = CharacterSet(charactersIn:"，。！？、；：】）〉》」』”’.,!;)]>\"'")
+        for word in value.components(separatedBy:.whitespacesAndNewlines) {
+            guard let start = word.range(of:"https?://",options:[.regularExpression,.caseInsensitive]) else { continue }
+            let candidate = String(word[start.lowerBound...]).trimmingCharacters(in:ends)
+            guard let url = URL(string:candidate),let entry = parse(url) else { continue }
+            return entry
+        }
+        return nil
+    }
+    var summary:String {
+        switch self {
+        case let .thread(id,_,_): "帖子 \(id)"
+        case let .forum(name): name.barLabel
+        case let .profile(id): "用户 \(id)"
+        case .messages: "我的消息"
+        case .favorites: "我的收藏"
+        case .search(let word): "搜索 \(word)"
+        case .history: "浏览历史"
+        case .sign: "签到设置"
+        }
+    }
     static func parse(_ url:URL) -> EntryPoint? {
         guard url.user == nil, url.password == nil, let scheme = url.scheme?.lowercased(),
               let host = url.host?.lowercased() else { return nil }
@@ -127,9 +152,18 @@ enum EntryPoint:Equatable {
         switch scheme {
         case "tblite","tieba-lite": route = host
         case "http","https":
-            guard ["tieba.baidu.com","tieba.baidu.cn"].contains(host) else { return nil }
-            route = path.first ?? ""
-            guard ["p","f","user"].contains(route) else { return nil }
+            guard ["tieba.baidu.com","tieba.baidu.cn","wapp.baidu.com","tiebac.baidu.com"].contains(host),
+                  url.port == nil || url.port == (scheme == "https" ? 443 : 80) else { return nil }
+            let page = path.map { $0.lowercased() }
+            if page == ["f"] || page == ["mo","q","m"] {
+                let name = value("kw").clean.or(value("word").clean)
+                if !name.isEmpty { return .forum(name) }
+                id = value("kz")
+                route = "p"
+            } else {
+                guard page.count == 2,["p","user"].contains(page[0]) else { return nil }
+                route = page[0]
+            }
         case "com.baidu.tieba" where host == "unidispatch":
             if path.first == "pb" { route = "p"; id = value("tid") }
             else if path.first == "frs" { route = "f" }
@@ -365,7 +399,7 @@ struct Story: Identifiable {
         tid = n.text("thread_id","threadId","tid","id").or(main["tid"].value)
         pid = n.text("cid","post_id","pid","postId","mark_pid","firstPostId","min_pid")
         if pid == "0" { pid = n.text("post_id","pid","postId","firstPostId") }
-        if reply && n["cid"].int > 0 {
+        if reply && n["cid"].int > 0 && !n["threadId"].present {
             let parent = n.text("post_id","pid","postId")
             if parent.number > 0 && parent != pid { parentID = parent; subID = pid }
         }
@@ -417,6 +451,45 @@ struct Story: Identifiable {
         mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
         ballot = Ballot(n["poll_info"])
+    }
+    static func mirrorReply(_ row:Node,author:Member) -> Story? {
+        // UserReplyMapper.kt: postId is the thread's first post. cid is the reply, not a nested flag.
+        guard row["threadId"].int > 0,author.id.number > 0 else { return nil }
+        var reply = Story(row,reply:true)
+        reply.tid = row["threadId"].value
+        reply.pid = row["cid"].int > 0 ? row["cid"].value : row["postId"].value
+        if reply.pid.number <= 0 { reply.pid = "" }
+        reply.parentID = ""; reply.subID = ""
+        reply.author = author
+        reply.title = row["title"].value.plain.clean.or(reply.bar.barLabel).or("查看帖子")
+        reply.detail = row["content"].value.plain.clean
+        let target = row["replyTo"].value.plain.clean
+        if !target.isEmpty { reply.detail = "回复 " + target + "：" + reply.detail }
+        if reply.detail.isEmpty { reply.detail = "（无文字内容）" }
+        return reply
+    }
+    static func userPosts(_ row:Node,replies:Bool) -> [Story] {
+        guard !row["is_post_deleted"].yes else { return [] }
+        let base = Story(row,reply:replies)
+        guard replies else { return [base] }
+        let posts = row["content"].list.compactMap { item -> Story? in
+            guard item["post_id"].int > 0 else { return nil }
+            var post = base
+            post.pid = item["post_id"].value
+            post.parentID = ""
+            post.subID = item["post_type"].int == 1 ? post.pid : ""
+            if item["create_time"].int > 0 { post.time = item["create_time"].int }
+            let parts = item["post_content"].list.map(Segment.init)
+            post.title = row["title"].value.plain.clean.or(post.bar.barLabel).or("查看帖子")
+            post.detail = parts.map(\.text).joined().plain.clean
+            post.pictures = parts.compactMap { $0.image.secureURL?.absoluteString }
+            post.previews = [:]
+            for part in parts {
+                if let image = part.image.secureURL { post.previews[image.absoluteString] = part.preview.secureURL?.absoluteString }
+            }
+            return post
+        }
+        return posts.isEmpty ? [base] : posts.unique()
     }
     static func notification(_ row: Node, kind: Int) -> Story? {
         var result = Story(row,reply:true)

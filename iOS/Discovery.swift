@@ -17,6 +17,7 @@ struct SearchView:View {
     @State private var issue = ""
     @State private var loading = false
     @FocusState private var focus:Bool
+    private var sharedLink:EntryPoint? { EntryPoint.shared(term) }
     var body:some View {
         VStack(spacing:0) {
             HStack(spacing:10) {
@@ -27,6 +28,11 @@ struct SearchView:View {
                     if !term.isEmpty {
                         Button("清空",systemImage:"xmark.circle.fill") { term = ""; submitted = ""; focus = true }
                             .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    } else if forum.isEmpty {
+                        PasteButton(payloadType:String.self) { values in
+                            term = values.first?.clean ?? ""
+                            focus = false
+                        }.labelStyle(.iconOnly).buttonBorderShape(.circle).accessibilityLabel("粘贴分享内容")
                     }
                 }.padding(11).background(Color(.secondarySystemFill),in:Capsule())
                 Button("搜索",action:submit).disabled(term.clean.isEmpty)
@@ -47,11 +53,22 @@ struct SearchView:View {
             } else { suggestions }
         }
         .navigationTitle(forum.isEmpty ? "搜索" : "吧内搜索").navigationBarTitleDisplayMode(.inline)
-        .onAppear { if term.isEmpty { term = initial; submitted = initial; kind = initialKind; focus = initial.isEmpty } }
+        .onAppear {
+            if term.isEmpty {
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "preview" {
+                    term = "分享 https://wapp.baidu.com/mo/q/m?word=苹果"
+                    return
+                }
+                #endif
+                term = initial; submitted = initial; kind = initialKind; focus = initial.isEmpty
+            }
+        }
         .onChange(of:term) { _,v in if v.clean != submitted { submitted = "" } }
         .task(id:term) {
             guard forum.isEmpty else { return }
             bars = []
+            guard sharedLink == nil && !term.contains("://") else { return }
             if term.clean.isEmpty {
                 if topics.isEmpty { topics = (try? await store.client.topics()) ?? [] }
                 return
@@ -70,7 +87,9 @@ struct SearchView:View {
     }
     var suggestions: some View {
         List {
-            if !term.clean.isEmpty {
+            if let link = sharedLink {
+                LinkPreviewCard(entry:link).id(term)
+            } else if !term.clean.isEmpty {
                 if forum.isEmpty {
                     NavigationLink(value:Route.bar(term.clean.withoutBar)) { Label("进入 \(term.clean.barLabel)",systemImage:"number") }
                     if let id = term.tiebaID { NavigationLink(value:Route.profile(id)) { Label("查询用户 \(id)",systemImage:"person.text.rectangle") } }
@@ -129,9 +148,62 @@ struct SearchView:View {
         let word = term.clean
         guard !word.isEmpty else { return }
         focus = false
-        if let url = URL(string:word),store.followURL(url) { return }
+        if let link = sharedLink { store.navigate(link); return }
         store.rememberSearch(word)
         submitted = word
+    }
+}
+
+private struct LinkPreviewCard:View {
+    let entry:EntryPoint
+    @EnvironmentObject private var store:Store
+    @State private var story:Story?
+    @State private var bar:Bar?
+    @State private var loading = false
+    @State private var issue = ""
+    var body:some View {
+        Section("贴吧分享") {
+            Button { store.navigate(entry) } label: {
+                HStack(spacing:12) {
+                    if let story {
+                        if store.prefs.blacklist.display(story) == .visible {
+                            Avatar(portrait:story.author.portrait,size:42)
+                            VStack(alignment:.leading,spacing:5) {
+                                Text(story.title).font(.headline).lineLimit(2)
+                                Text("\(story.bar.barLabel) · \(story.replies.brief) 回复").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } else { BlockNotice(text:"预览已被屏蔽") }
+                    } else if let bar {
+                        BarRow(bar:bar,showDetails:store.prefs.hideForumIntro != true)
+                    } else {
+                        Label(entry.summary,systemImage:"link")
+                    }
+                    Spacer(minLength:0)
+                    if loading { ProgressView().controlSize(.small) }
+                    else { Image(systemName:"arrow.up.right").foregroundStyle(.tint) }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("link.open")
+            if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .task(id:store.selected) {
+            story = nil; bar = nil; issue = ""
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                try await Task.sleep(for:.milliseconds(350))
+                switch entry {
+                case let .thread(id,_,_):
+                    let result = try await store.client.thread(id,pid:"",page:1,authorOnly:false,order:0)
+                    try Task.checkCancellation()
+                    story = result.story
+                case .forum(let name):
+                    let batch = try await store.client.load(.forum(name,0,-1),cursor:Cursor())
+                    try Task.checkCancellation()
+                    bar = batch.forum
+                default: break
+                }
+            } catch { if !Task.isCancelled { issue = "暂时无法预览，仍可点按打开。" } }
+        }
     }
 }
 

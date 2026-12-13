@@ -66,10 +66,30 @@ struct PictureUpload {
     }
 }
 
+struct ClientConfiguration:Codable,Equatable {
+    let id:String, sample:String
+    let updated:Date
+    init(_ root:Node,at date:Date = Date()) throws {
+        let client = root["client"]["client_id"].value
+        let sample = root["wl_config"]["sample_id"].value
+        let legal = CharacterSet(charactersIn:"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-.:,|")
+        guard !client.isEmpty,client.utf8.count <= 192,sample.utf8.count <= 2048,
+              client.rangeOfCharacter(from:legal.inverted) == nil,
+              sample.rangeOfCharacter(from:legal.inverted) == nil else { throw Failure("服务没有返回可用的客户端配置") }
+        id = client; self.sample = sample; updated = date
+    }
+}
+
 struct Account: Codable, Identifiable, Equatable {
     var id = "", name = "", portrait = "", bduss = "", stoken = "", tbs = ""
     var verifiedAt:Date?
     var cookie: String { "BDUSS=\(bduss); STOKEN=\(stoken)" }
+    mutating func mergeProfile(_ response:Node) {
+        let profile = response["user"]
+        guard id.number > 0, profile["id"].value == id else { return }
+        name = profile.text("nameShow","name_show","name").or(name)
+        portrait = profile["portrait"].value.or(portrait)
+    }
 }
 
 struct InteractionLimits: Equatable {
@@ -89,7 +109,7 @@ struct InteractionLimits: Equatable {
 
 enum Access {
     static let reads: Set<String> = [
-        "/c/s/login", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme", "/c/f/pb/picpage",
+        "/c/s/login", "/c/s/sync", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme", "/c/f/pb/picpage",
         "/c/f/ueg/checkjubao",
         "/c/u/feed/atme", "/c/f/post/threadstore", "/c/u/follow/followList",
         "/c/u/fans/page", "/c/f/forum/getforumlist", "/c/f/forum/like", "/c/f/forum/forumGuide",
@@ -121,6 +141,8 @@ struct Client {
     let safe: Bool
     let useMirror: Bool
     let cuid: String
+    var configuration:ClientConfiguration?
+    var activeTime:Int?
     static let hosts = ["c.tieba.baidu.com", "tiebac.baidu.com"]
     static let boundary = "--------7da3d81520810*"
     private static let session: URLSession = {
@@ -132,7 +154,7 @@ struct Client {
         return URLSession(configuration: cfg, delegate: NoRedirects(), delegateQueue: nil)
     }()
     var now: Int { Int(Date().timeIntervalSince1970 * 1000) }
-    var clientID: String { "wappc_" + String(cuid.prefix(16)) }
+    var clientID: String { configuration?.id ?? ("wappc_" + String(cuid.prefix(16))) }
     func agent(_ version: String) -> String { "TiebaLite/1.9.1 (iPhone; iOS 27.0) tieba/" + version }
 
     static func query(_ params: [String:String]) -> String {
@@ -210,6 +232,8 @@ struct Client {
             "brand":"Apple", "model":"iPhone", "scr_dip":3, "scr_w":1179, "scr_h":2556,
             "personalized_rec_switch":1, "user_agent":agent(version)
         ]
+        if let configuration,!configuration.sample.isEmpty { common["sample_id"] = configuration.sample }
+        if let activeTime { common["active_timestamp"] = activeTime }
         if let a = account {
             common["BDUSS"] = a.bduss
             if !a.stoken.isEmpty { common["stoken"] = a.stoken }
@@ -257,19 +281,32 @@ struct Client {
         throw Failure("无法访问贴吧")
     }
 
-    func form(_ path: String, _ params: [String:String] = [:]) async throws -> Node {
+    func formFields(_ path:String,_ params:[String:String]) throws -> [String:String] {
         let read = Access.reads.contains(path)
         try Access.check(read, safe:safe, account:account)
+        if path == "/c/s/sync",account != nil { throw Failure("仅允许匿名同步客户端配置") }
         let version = params["_client_version"] ?? "12.52.1.0"
         var fields = ["_client_type":"2", "_client_version":version, "_client_id":clientID, "_timestamp":String(now),
                       "cuid":cuid, "cuid_galaxy2":cuid, "from":"1020031h", "net_type":"1", "model":"iPhone"]
+        if path != "/c/s/sync",let configuration,!configuration.sample.isEmpty { fields["sample_id"] = configuration.sample }
+        if let activeTime { fields["active_timestamp"] = String(activeTime) }
         if let a = account {
-            fields["BDUSS"] = a.bduss
+            if path != "/c/s/login" { fields["BDUSS"] = a.bduss }
             if !a.stoken.isEmpty { fields["stoken"] = a.stoken }
             if !read && !a.tbs.isEmpty { fields["tbs"] = a.tbs }
+            if path == "/c/s/login" {
+                fields["bdusstoken"] = a.bduss + "|"
+                fields["channel_id"] = ""; fields["channel_uid"] = ""; fields["authsid"] = "null"
+            }
         }
         fields.merge(params) { _, new in new }
         fields["sign"] = Self.signature(fields)
+        return fields
+    }
+    func form(_ path: String, _ params: [String:String] = [:]) async throws -> Node {
+        let fields = try formFields(path,params)
+        let read = Access.reads.contains(path)
+        let version = fields["_client_version"] ?? "12.52.1.0"
         var req = try basic("c.tieba.baidu.com",path,version:version,timeout:read ? 12 : 25)
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField:"Content-Type")
         req.httpBody = Data(Self.query(fields).utf8)
@@ -324,18 +361,29 @@ struct Client {
         throw Failure("官方回帖为空，备用回帖源暂不可用。")
     }
 
+    func syncedConfiguration() async throws -> ClientConfiguration {
+        let guest = Client(account:nil,safe:true,useMirror:false,cuid:cuid,configuration:configuration)
+        let response = try await guest.form("/c/s/sync",["_msg_status":"1","_pic_quality":"0","brand":"Apple",
+            "package":Bundle.main.bundleIdentifier ?? "io.github.pedrol1908.tieba","running_abi":"64","support_abi":"64"])
+        return try ClientConfiguration(response)
+    }
+    func initializeNickname() async throws -> Account {
+        try Access.check(false,safe:safe,account:account)
+        guard var current = account,current.id.number > 0 else { throw Failure("请先验证当前账号") }
+        let response = try await form("/c/s/initNickname")
+        let name = response["user_info"].text("name_show","user_nickname","user_name").clean
+        guard !name.isEmpty else { throw Failure("未收到昵称，请在官方页面核对账号资料。") }
+        current.name = name
+        return current
+    }
     func validated() async throws -> Account {
         var current = try await verifySession()
         if let expected = account?.id, !expected.isEmpty, current.id != expected {
             throw Failure("当前登录账号已变化，请重新登录。")
         }
-        if current.name.isEmpty || current.portrait.isEmpty {
-            let active = Client(account:current,safe:true,useMirror:false,cuid:cuid)
-            if let info = try? await active.rpc("GetUserInfo",["uid":current.id,"scr_w":1179]),
-               info["user"]["id"].value == current.id {
-                current.name = info["user"].text("nameShow","name").or(current.name)
-                current.portrait = info["user"]["portrait"].value.or(current.portrait)
-            }
+        let active = Client(account:current,safe:true,useMirror:false,cuid:cuid,configuration:configuration,activeTime:activeTime)
+        if let info = try? await active.rpc("GetUserInfo",["uid":current.id,"scr_w":1179]) {
+            current.mergeProfile(info)
         }
         try Task.checkCancellation()
         current.verifiedAt = Date()
@@ -344,7 +392,7 @@ struct Client {
     private func verifySession() async throws -> Account {
         guard var a = account, !a.bduss.isEmpty else { throw Failure("登录尚未完成") }
         do {
-            let info = try await form("/c/s/login", ["bdusstoken":a.bduss+"|null","channel_id":"","channel_uid":"","authsid":"null"])
+            let info = try await form("/c/s/login")
             a.id = info["user"]["id"].value
             a.name = info["user"].text("name_show","name")
             a.portrait = info["user"]["portrait"].value

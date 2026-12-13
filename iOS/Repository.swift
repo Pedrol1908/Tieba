@@ -41,6 +41,7 @@ struct Cursor {
     var pending = [String]()
     var hasMore = true
     var seen = Set<String>()
+    var replyAuthor:Member?
     var likesRequest: Object { ["id":last.or("0"),"rn":20,"scr_w":1179,"scr_h":2556,"scr_dip":3] }
     mutating func advanceLikes(_ d: Node) {
         let value = d["agree_list"].list.last?["id"].value ?? ""
@@ -152,11 +153,20 @@ extension Client {
             let rows = data["post_list"].list
             if reply && rows.isEmpty && useMirror {
                 let archived = try await mirror(uid,page:pn)
-                result.stories = archived.map { Story($0,reply:true) }
+                if !archived.isEmpty {
+                    if next.replyAuthor?.id != uid {
+                        let user = try? await person(uid)
+                        try Task.checkCancellation()
+                        next.replyAuthor = user?.id == uid ? user : Member(Node(["id":uid]))
+                    }
+                    if let author = next.replyAuthor {
+                        result.stories = archived.compactMap { Story.mirrorReply($0,author:author) }
+                    }
+                }
                 result.note = "来自 eztb 只读镜像，可能有延迟"
-                next.hasMore = archived.count >= 30
+                next.hasMore = !archived.isEmpty
             } else {
-                result.stories = rows.filter { !$0["is_post_deleted"].yes }.map { Story($0,reply:reply) }
+                result.stories = rows.flatMap { Story.userPosts($0,replies:reply) }
                 if reply && rows.isEmpty && !useMirror {
                     result.note = "官方接口未返回回帖。可在隐私设置中选择使用第三方只读镜像。"
                 }
