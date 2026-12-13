@@ -89,7 +89,10 @@ struct GalleryAlbum {
             photos = page.list
             remote = true
         } else {
-            let more = page.list.filter { previous ? $0.position < anchor.position : $0.position > anchor.position }
+            // The first tap can be item 1 in a reply but item 27 in the thread.
+            // Re-resolve the ID in the current album before comparing global positions.
+            guard let pivot = photos.first(where:{ $0.id == anchor.id }) else { return false }
+            let more = page.list.filter { previous ? $0.position < pivot.position : $0.position > pivot.position }
             let before = photos.count
             photos = (photos + more).unique().sorted { $0.position < $1.position }
             if photos.count == before {

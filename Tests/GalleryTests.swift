@@ -29,6 +29,10 @@ func testGallery() throws {
     precondition(album.merge(make([2,3,3,5,6]),anchor:anchor,previous:false))
     precondition(album.photos.count == 2 && album.photos[0].original.lastPathComponent == "o2.jpg")
     precondition(album.photos[0].preview?.lastPathComponent == "b2.jpg" && album.photos[0].postID == "102")
+    precondition(anchor.position == 1 && album.photos[0].position == 2)
+    precondition(context.params(album.photos[0],previous:true)["pic_index"] == "2")
+    let unrelated = GalleryPhoto(id:"unrelated",position:4,original:anchor.original)
+    precondition(!album.merge(make([1]),anchor:unrelated,previous:true) && !album.reachedStart)
     precondition(album.needsPrevious(album.photos[0]) && album.needsNext(album.photos[1]))
     precondition(album.merge(make([2,1]),anchor:anchor,previous:true))
     let edge = album.photos.last!

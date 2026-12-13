@@ -343,12 +343,12 @@ struct GalleryView: View {
             guard focus == anchor.id, owner == store.selected else { return }
             let initial = !album.remote
             album.merge(page,anchor:anchor,previous:previous)
-            if initial && album.needsPrevious(anchor) {
-                let earlier = try await store.client.photoPage(context,anchor:album.photos.first ?? anchor,
+            if initial, let start = album.photos.first, album.needsPrevious(anchor) {
+                let earlier = try await store.client.photoPage(context,anchor:start,
                     previous:true,initial:false,filters:store.prefs.blacklist)
                 try Task.checkCancellation()
                 guard focus == anchor.id, owner == store.selected else { return }
-                album.merge(earlier,anchor:anchor,previous:true)
+                album.merge(earlier,anchor:start,previous:true)
             }
         } catch { if !Task.isCancelled { failed = true } }
     }
