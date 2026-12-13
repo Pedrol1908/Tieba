@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>贴吧 Lite · 第 @@BUILD@@ 版真机验收</title>
+<style>
+:root{color-scheme:light dark;--bg:#f0f3f8;--paper:#fff;--ink:#182941;--muted:#51627b;--line:#dce4ef;--blue:#125fd5;--ok:#15714c;--fail:#af342d;--light:#eaf2ff}
+*{box-sizing:border-box}body{margin:0;font:16px/1.65 -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink)}main,nav>div{max-width:840px;margin:auto;padding:0 18px}main{padding-bottom:60px}header{padding-top:28px}main:first-child{padding-bottom:6px}header>b{font-size:13px;color:var(--blue);letter-spacing:.07em}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,6vw,32px);line-height:1.35;margin:6px 0 10px}p{color:var(--muted)}section{margin-top:26px}h2{font-size:21px}h3{font-size:18px}small{font:600 14px/1.2 ui-monospace,monospace;color:var(--blue);margin-right:12px}
+nav{position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:1}nav>div>div{display:flex;justify-content:space-between;align-items:center;gap:8px}progress{width:100%;height:8px;display:block;accent-color:var(--blue);margin-top:8px}strong{font-size:14px}
+article{margin:12px 0;background:var(--paper);padding:18px;border:1px solid var(--line);border-radius:18px}article p{overflow-wrap:anywhere;margin:6px 0 14px}article[data-state="异常"]{border-color:var(--fail)}.actions{display:flex;gap:8px}
+button,input,textarea{font:inherit;border-radius:11px;border:1px solid var(--line);color:var(--ink);background:var(--paper)}button{cursor:pointer;font-size:15px;min-height:44px;padding:8px 14px;font-weight:600}button[data-value]{flex:1}button[aria-pressed=true]{background:var(--muted);color:var(--paper);border-color:transparent}button[data-value=通过][aria-pressed=true]{background:var(--ok)}button[data-value=异常][aria-pressed=true]{background:var(--fail)}#save{background:var(--blue);color:var(--paper);white-space:nowrap}textarea,input{width:100%;padding:9px;margin-top:12px}article textarea{display:none;resize:vertical}#result{display:block;resize:vertical}article[data-state=异常] textarea{display:block}code{overflow-wrap:anywhere;font-size:13px}details{margin:12px 0;background:var(--light);padding:10px 14px;border-radius:12px}summary{cursor:pointer;font-weight:600}footer{font-size:14px;color:var(--muted)}
+@media(prefers-color-scheme:dark){:root{--bg:#101721;--paper:#1b2738;--ink:#f3f7ff;--muted:#bccae0;--line:#3d516b;--blue:#96bfff;--ok:#82debc;--fail:#ffaba5;--light:#20334b}}
+@media print{nav{position:static}button{display:none}button[aria-pressed=true]{display:block}article{break-inside:avoid}textarea{height:auto}}
+</style></head><body><main><header><b>贴吧 LITE &nbsp; / &nbsp; iOS @@VERSION@@ &nbsp; · &nbsp; BUILD @@BUILD@@</b><h1>真机验收清单</h1>
+<p>适用于 iOS 和 iPadOS 27.0 及以上。先校验原包，再自行签名安装。点按记录结果，再点一次可撤销。内容只保留在当前页面，关闭前请导出。</p>
+<details><summary>签名前核对 IPA</summary>原包 @@SIZE@@ 字节，SHA-256 为<br><code>@@HASH@@</code><p>重签后摘要会改变。不要在记录中填入 Cookie、密码、私钥或个人身份信息。</p></details>
+<label for="device">测试环境</label><input id="device" placeholder="机型、系统版本、网络和安装方式">
+<details id="plain"><summary>查看或复制报告</summary><p>若浏览器不支持下载，可在这里复制文本。</p><textarea id="result" rows="8" readonly aria-label="验收报告"></textarea></details></header></main>
+<nav><div><div><strong id="state">待测 @@TOTAL@@ 项</strong><button id="save">导出报告</button></div><progress value="0" max="@@TOTAL@@"></progress></div></nav>
+<main>@@ITEMS@@<footer>结果仅供本次验收使用。离开页面前请导出并保留测试报告。</footer></main>
+<script>
+const items=[...document.querySelectorAll('article')];
+function update(){
+ const n=s=>items.filter(i=>i.dataset.state===s).length;
+ const done=items.filter(i=>i.dataset.state).length;
+ document.querySelector('progress').value=done;
+ document.querySelector('#state').textContent='通过 '+n('通过')+' · 异常 '+n('异常')+' · 跳过 '+n('跳过')+' · 待测 '+(items.length-done);
+ syncReport();
+}
+for(const card of items){
+ const buttons=card.querySelectorAll('button');
+ for(const b of buttons) b.onclick=()=>{
+   card.dataset.state=b.dataset.value===card.dataset.state?'':b.dataset.value;
+   for(const choice of buttons)choice.setAttribute('aria-pressed',String(choice.dataset.value===card.dataset.state));
+   update();
+ }
+}
+update();
+function report(){
+ const rows=items.map(i=>[i.dataset.n,i.querySelector('h3').textContent.slice(2),i.dataset.state||'待测',i.dataset.state==='异常'?i.querySelector('textarea').value:''].join('  '));
+ return ['贴吧 Lite iOS · @@VERSION@@ 第 @@BUILD@@ 版',new Date().toLocaleString(),document.querySelector('#device').value,document.querySelector('#state').textContent,'',...rows].join('\n');
+}
+function syncReport(){
+ if(document.querySelector('#plain').open) document.querySelector('#result').value=report();
+}
+document.querySelector('#plain').ontoggle=syncReport;
+document.addEventListener('input',syncReport);
+document.querySelector('#save').onclick=()=>{
+ const a=document.createElement('a');
+ const link=URL.createObjectURL(new Blob(['\ufeff',report()],{type:'text/plain;charset=utf-8'}));
+ a.download='贴吧Lite-第@@BUILD@@版-真机验收结果.txt';a.href=link;document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(link),10000);
+}
+</script></body></html>

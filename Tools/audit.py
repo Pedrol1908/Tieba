@@ -2,6 +2,7 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from collections import Counter
+from urllib.parse import urlsplit
 import base64, json, re, struct
 
 root = Path(__file__).resolve().parents[1]
@@ -52,6 +53,30 @@ assert set(routes) == used | retained and not used & retained, set(routes)^used
 read_rpcs = set(re.findall(r'"(\w+)"',re.search(r'let readRPCs: Set<String> = \[(.*?)\]',swift,re.S)[1]))
 assert set(routes)-read_rpcs == {'AddPost','AddPollPost'} and read_rpcs <= set(routes)
 print('Swift RPC call sites:',len(direct),'named,',len(dynamic),'via forum details,',len(retained),'definitions only')
+# Compare path literals alone, not query strings, dynamic URLs, parameters or server responses.
+requests=set()
+for source in (base/'api/retrofit/interfaces').glob('*.kt'):
+    if source.name == 'OfficialProtobufTiebaApi.kt':
+        continue
+    for url in re.findall(r'@(?:GET|POST)\("([^"]+)"\)',source.read_text(encoding='utf8')):
+        requests.add(urlsplit(url).path)
+form_paths=set()
+for line in swift.splitlines():
+    if re.search(r'\b(?:form|web|uploadPart)\(|\bpath = "/c/',line):
+        form_paths.update(p for p in re.findall(r'"(/(?:c|mo|dc)/[^"]+)"',line) if not p.endswith('/'))
+msg=re.search(r'let path = kind == 0 \? "(\w+)" : "(\w+)"',swift)
+assert msg and 'form("/c/u/feed/"+path,' in swift
+form_paths.update('/c/u/feed/'+name for name in msg.groups())
+pbroutes={urlsplit(routes[name]['path']).path for name in used}
+nonproto=requests&form_paths
+protobuf=(requests-form_paths)&pbroutes
+other=requests-form_paths-pbroutes
+exceptions=component_table.split('## 其他固定接口的差异')[1].split('\n## ')[0]
+listed=re.findall(r'`(/[^` ]+)`',exceptions)
+assert Counter(listed) == Counter(other), (other-set(listed),set(listed)-other)
+assert form_paths-requests == {'/dc/common/tbs'}
+print('Non-protobuf Android GET/POST paths:',len(requests),'unique,',len(nonproto),'form/web,',
+      len(protobuf),'used via protobuf,',len(other),'different or unused')
 for endpoint in routes.values():
     for key in ('request','response'):
         assert endpoint[key] in data['messages'], endpoint
