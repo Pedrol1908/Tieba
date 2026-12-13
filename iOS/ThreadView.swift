@@ -9,6 +9,7 @@ struct ThreadView:View {
     @Environment(\.dismiss) var dismiss
     @State private var story:Story?
     @State private var posts:[Comment] = []
+    @State private var revealed = Set<String>()
     @State private var page = 1
     @State private var firstPage = 1
     @State private var total = 1
@@ -46,7 +47,13 @@ struct ThreadView:View {
                                 .disabled(loading).frame(maxWidth:.infinity).padding(10)
                         }
                         ForEach(posts) { post in
-                            if !store.prefs.blacklist.blocks(post.text,post.author) {
+                            if store.prefs.blacklist.hidesAuthor(post.author) {
+                                EmptyView()
+                            } else if post.floor > 1 && !revealed.contains(post.id) && store.prefs.blacklist.matches(post.text) {
+                                Button("第 \(post.floor) 楼已按关键词折叠，点此查看",systemImage:"eye.slash") {
+                                    revealed.insert(post.id)
+                                }.font(.footnote).padding().id(post.id)
+                            } else {
                                 CommentView(post:post,story:story,highlight:post.id == target,open:{ show(post) },refresh:{ reload += 1 })
                                     .id(post.id)
                                     .onAppear { if !loading && post.floor > 0 { active = post.id } }
@@ -188,7 +195,11 @@ struct ThreadView:View {
         Task {
             defer { mutatingStory = false }
             do {
-                if bookmark { try await store.client.bookmark(current); story?.collected.toggle() }
+                if bookmark {
+                    try await store.client.bookmark(current)
+                    story?.collected.toggle()
+                    story?.mark = current.collected ? "" : current.pid
+                }
                 else {
                     try await store.client.agree(current,undo:current.liked)
                     story?.liked.toggle()
@@ -288,7 +299,7 @@ struct PollView:View {
                 }.buttonStyle(.plain).disabled(!open)
             }
             HStack {
-                Text("\(ballot.total) 人参与 · \(ballot.multi ? "多选":"单选")").font(.footnote).foregroundStyle(.secondary)
+                Text("\(ballot.participants) 人参与 · \(ballot.multi ? "多选":"单选")").font(.footnote).foregroundStyle(.secondary)
                 Spacer()
                 if open {
                     Button("投票") {

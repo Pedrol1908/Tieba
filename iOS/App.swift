@@ -5,7 +5,7 @@ import Security
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
-    case nested(String,String,String), nickname(String), inbox, theme
+    case nested(String,String,String), nickname(String), inbox(Int), theme
     case forumDetails(Bar), edit, drafts, about
 }
 struct Preferences: Codable {
@@ -66,6 +66,7 @@ enum Local {
 }
 
 @MainActor final class Store: ObservableObject {
+    static let shared = Store()
     @Published var path = [Route]()
     @Published var wallpaper = UIImage(contentsOfFile:ThemeOptions.file.path)
     @Published var prefs = Local.read("preferences",Preferences()) { didSet { Local.save("preferences",prefs) } }
@@ -84,6 +85,8 @@ enum Local {
     @Published var unread = 0
     @Published var lastBackgroundError = ""
     @Published var backgroundBusy = false
+    @Published var checkingSession = false
+    @Published var sessionNote = ""
     @Published var manualSigning = false
     let cuid: String
     var account: Account? { accounts.first { $0.id == selected } }
@@ -101,7 +104,7 @@ enum Local {
     }
     func switchTo(_ id:String) {
         if selected != id {
-            prefs.autoOwner = ""; prefs.notifyOwner = ""; prefs.autoReport = ""
+            prefs.autoOwner = ""; prefs.notifyOwner = ""; prefs.autoReport = ""; sessionNote = ""
         }
         selected = id
         UserDefaults.standard.set(id,forKey:"selectedID")
@@ -116,6 +119,22 @@ enum Local {
         try Keychain.save(all)
         accounts = all
         if activate { switchTo(a.id) }
+    }
+    func refreshAccount(force:Bool = false) async {
+        guard let current = account, !checkingSession else { return }
+        if !force, let stamp = current.verifiedAt, Date().timeIntervalSince(stamp) < 3600 { return }
+        checkingSession = true; sessionNote = ""
+        defer { checkingSession = false }
+        do {
+            let refreshed = try await client.validated()
+            guard account == current else { return }
+            try store(refreshed,activate:false)
+            if force { sessionNote = "账号状态已更新" }
+        } catch {
+            if !Task.isCancelled && account == current {
+                sessionNote = "暂时无法验证登录状态。" + error.localizedDescription
+            }
+        }
     }
     func removeAccount(_ id:String) {
         do {
@@ -157,22 +176,27 @@ enum Local {
         else { path.append(.thread(story.tid,story.isReply ? story.pid : last)) }
     }
     func followURL(_ url:URL) -> Bool {
-        let parts = url.pathComponents.filter { $0 != "/" }
-        let q = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
-        func value(_ key:String) -> String { q.first { $0.name == key }?.value ?? "" }
-        let custom = url.scheme == "tieba-lite"
-        guard custom || ["tieba.baidu.com","tieba.baidu.cn"].contains(url.host?.lowercased()) else { return false }
-        let action = custom ? url.host : parts.first
-        let id = parts.last ?? ""
-        if action == "p" && id.number > 0 {
-            let sub = value("spid")
-            if sub.number > 0 { path.append(.nested(id,value("pid"),sub)) }
-            else { path.append(.thread(id,value("pid").or(url.fragment ?? ""))) }
-            return true
+        guard let link = EntryPoint.parse(url) else { return false }
+        navigate(link)
+        return true
+    }
+    func navigate(_ route:EntryPoint) {
+        switch route {
+        case let .thread(id,pid,sub):
+            path.append(sub.isEmpty ? .thread(id,pid) : .nested(id,pid,sub))
+        case let .forum(name): path.append(.bar(name))
+        case let .profile(id): path.append(.profile(id))
+        case let .search(word): path.append(.search("",word))
+        case .history: path.append(.history)
+        case .favorites:
+            if account == nil { login = true } else { path.append(.list(.bookmarks,"我的收藏")) }
+        case .messages(let kind):
+            if account == nil { login = true } else { path.append(.inbox(kind)) }
+        case .sign:
+            if account == nil { login = true }
+            else if prefs.safe { alert = "安全模式已开启，签到功能暂不可用。" }
+            else { path.append(.sign) }
         }
-        if action == "f" && !value("kw").isEmpty { path.append(.bar(value("kw"))); return true }
-        if action == "user" && id.number > 0 { path.append(.profile(id)); return true }
-        return false
     }
     func updateInbox() async {
         guard let a = account else { return }
@@ -184,7 +208,7 @@ enum Local {
 }
 
 @main struct TiebaApp: App {
-    @StateObject private var store = Store()
+    @StateObject private var store = Store.shared
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -231,9 +255,9 @@ struct RootView: View {
         .alert("贴吧 Lite",isPresented:Binding(get:{ !store.alert.isEmpty },set:{ if !$0 { store.alert = "" } })) {
             Button("好",role:.cancel) {}
         } message: { Text(store.alert) }
-        .task(id:store.selected) { await store.updateInbox() }
+        .task(id:store.selected) { await store.refreshAccount(); await store.updateInbox() }
         .onChange(of:phase,initial:true) { _,phase in
-            if phase == .active { Task { await store.runScheduled(); await store.updateInbox() } }
+            if phase == .active { Task { await store.runScheduled(); await store.refreshAccount(); await store.updateInbox() } }
             if phase == .background { store.scheduleRefresh() }
         }
         .onChange(of:store.prefs.safe) { _,safe in
@@ -287,7 +311,7 @@ struct RootView: View {
         case .bars(let uid): BarList(uid:uid)
         case .search(let name,let query): SearchView(forum:name,initial:query)
         case .nickname(let query): SearchView(forum:"",initial:query,initialKind:2)
-        case .inbox: MessagesView().navigationTitle("我的消息")
+        case .inbox(let tab): MessagesView(kind:tab).navigationTitle("我的消息")
         case .theme: ThemeView()
         case .topics: TopicsView()
         case .list(let feed,let title): FeedView(feed:feed).navigationTitle(title)

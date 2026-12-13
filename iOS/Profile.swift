@@ -202,7 +202,7 @@ struct MyView:View {
                     row("我的粉丝","person.2.fill",.contacts(a.id,true))
                     Button {
                         if store.tabs.contains(.messages) { store.tab = .messages }
-                        else { store.path.append(.inbox) }
+                        else { store.path.append(.inbox(0)) }
                     } label: { Label("我的消息",systemImage:"bell") }.badge(store.unread)
                 }
                 Section("我的内容") {
@@ -245,7 +245,8 @@ struct MyView:View {
     }
 }
 struct MessagesView:View {
-    @State private var kind = 0
+    @State private var kind:Int
+    init(kind:Int = 0) { _kind = State(initialValue:kind) }
     @EnvironmentObject var store:Store
     var body:some View {
         VStack(spacing:0) {
@@ -277,6 +278,9 @@ struct AccountsView:View {
                 }
                 Button("添加百度账号",systemImage:"person.badge.plus") { store.login = true }
                 if store.account != nil {
+                    Button("验证并刷新当前账号") { Task { await store.refreshAccount(force:true) } }.disabled(store.checkingSession)
+                    if store.checkingSession { ProgressView("正在确认登录状态") }
+                    if !store.sessionNote.isEmpty { Text(store.sessionNote).font(.footnote).foregroundStyle(.secondary) }
                     Button("切换为游客") { store.switchTo("") }
                     Button("退出并移除当前账号",role:.destructive) { removing = store.account }
                 }

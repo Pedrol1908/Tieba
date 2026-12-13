@@ -179,6 +179,8 @@ struct HistoryView:View {
 struct FiltersView:View {
     @EnvironmentObject var store:Store
     @State private var word = ""
+    @State private var regex = false
+    @State private var username = ""
     @State private var forum = ""
     @State private var uid = ""
     var body:some View {
@@ -189,9 +191,26 @@ struct FiltersView:View {
             Toggle("隐藏置顶帖",isOn:$store.prefs.blacklist.hidePinned)
             Toggle("首页隐藏已读帖",isOn:$store.prefs.blacklist.hideRead)
             Section("关键词 · 同时过滤帖子、楼层和楼中楼") {
-                entry("输入关键词",$word) {
-                    if !store.prefs.blacklist.keywords.contains(word.clean) { store.prefs.blacklist.keywords.append(word.clean) }
+                Toggle("正则表达式",isOn:$regex)
+                if regex {
+                    TextField("输入正则表达式",text:$word).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    let valid = FilterRules.expression(word.clean) != nil
+                    if !valid && !word.clean.isEmpty { Text("表达式无效，请检查括号和转义符。").foregroundStyle(.red).font(.caption) }
+                    Button("添加正则规则") {
+                        let old = store.prefs.blacklist.patterns ?? []
+                        if !old.contains(word.clean) { store.prefs.blacklist.patterns = old + [word.clean] }
+                        word = ""
+                    }.disabled(!valid)
+                } else {
+                    entry("输入关键词，多个词用空格隔开",$word) {
+                        for part in word.split(whereSeparator:\.isWhitespace).map(String.init) {
+                            if !store.prefs.blacklist.keywords.contains(part) { store.prefs.blacklist.keywords.append(part) }
+                        }
+                    }
                 }
+                ForEach(store.prefs.blacklist.patterns ?? [],id:\.self) { pattern in
+                    Label(pattern,systemImage:"textformat.abc").monospaced().foregroundStyle(.tint)
+                }.onDelete { store.prefs.blacklist.patterns?.remove(atOffsets:$0) }
                 ForEach(store.prefs.blacklist.keywords,id:\.self) { Text($0) }.onDelete { store.prefs.blacklist.keywords.remove(atOffsets:$0) }
             }
             Section("屏蔽的吧") {
@@ -202,6 +221,12 @@ struct FiltersView:View {
                 ForEach(store.prefs.blacklist.bars,id:\.self) { Text($0.barLabel) }.onDelete { store.prefs.blacklist.bars.remove(atOffsets:$0) }
             }
             Section("本地屏蔽用户") {
+                entry("输入完整用户名",$username) {
+                    let old = store.prefs.blacklist.usernames ?? []
+                    if !old.contains(username.clean) { store.prefs.blacklist.usernames = old + [username.clean] }
+                }
+                ForEach(store.prefs.blacklist.usernames ?? [],id:\.self) { name in Text(name) }
+                    .onDelete { store.prefs.blacklist.usernames?.remove(atOffsets:$0) }
                 entry("输入用户 ID",$uid) {
                     if uid.clean.number > 0 { store.prefs.blacklist.members[uid.clean] = uid.clean }
                 }

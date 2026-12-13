@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the arm64 device executable and the exact embedded protocol table without Xcode."""
 from pathlib import Path
-import hashlib, plistlib, struct, sys, zipfile
+import hashlib, plistlib, re, struct, sys, zipfile
 
 root = Path(__file__).resolve().parents[1]
 ipa = Path(sys.argv[1]) if len(sys.argv)>1 else root/'build/Tieba-unsigned.ipa'
@@ -15,6 +15,10 @@ with zipfile.ZipFile(ipa) as z:
     info = plistlib.loads(z.read(prefix+'Info.plist'))
     assert info['CFBundleIdentifier']=='io.github.pedrol1908.tieba'
     assert info['CFBundleExecutable']=='Tieba'
+    version=re.search(r'(?m)^MARKETING_VERSION\s*=\s*([.0-9]+)',(root/'Tieba.xcconfig').read_text())[1]
+    assert info['CFBundleShortVersionString']==version
+    assert {'tieba-lite','tblite'} <= set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'])
+    assert 'io.github.pedrol1908.tieba.refresh' in info['BGTaskSchedulerPermittedIdentifiers']
     assert info['DTPlatformName']=='iphoneos' and info['MinimumOSVersion']=='27.0'
     assert int(info['DTSDKName'].removeprefix('iphoneos').split('.')[0])>=27
     for f in ['Schema.json','Emotes.json','LICENSE']:

@@ -65,10 +65,55 @@ enum SectionTab: String, Codable, CaseIterable, Identifiable {
     func resolved(in tabs:[SectionTab]) -> SectionTab { tabs.contains(self) ? self : .home }
 }
 
+enum EntryPoint:Equatable {
+    case thread(String,String,String), forum(String), profile(String), messages(Int)
+    case favorites, search(String), history, sign
+    static func parse(_ url:URL) -> EntryPoint? {
+        guard url.user == nil, url.password == nil, let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else { return nil }
+        let path = url.pathComponents.filter { $0 != "/" }
+        let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+        func value(_ key:String) -> String { query.first { $0.name == key }?.value ?? "" }
+        let route:String
+        var id = path.last ?? ""
+        switch scheme {
+        case "tblite","tieba-lite": route = host
+        case "http","https":
+            guard ["tieba.baidu.com","tieba.baidu.cn"].contains(host) else { return nil }
+            route = path.first ?? ""
+            guard ["p","f","user"].contains(route) else { return nil }
+        case "com.baidu.tieba" where host == "unidispatch":
+            if path.first == "pb" { route = "p"; id = value("tid") }
+            else if path.first == "frs" { route = "f" }
+            else { return nil }
+        default: return nil
+        }
+        switch route {
+        case "p","thread":
+            guard id.number > 0 else { return nil }
+            let pid = value("pid").or(value("hightlight_anchor_pid")).or(url.fragment ?? "")
+            let child = value("spid")
+            return .thread(id,pid.number > 0 ? pid:"",child.number > 0 ? child:"")
+        case "f","forum":
+            let bar = value("kw").or(route == "forum" ? id : "").clean
+            return bar.isEmpty ? nil : .forum(bar)
+        case "user": return id.number > 0 ? .profile(id) : nil
+        case "history": return .history
+        case "favorite": return .favorites
+        case "search": return .search(value("word"))
+        case "notifications": return .messages((0...2).contains(id.number) ? id.number : 0)
+        case "oksign","sign": return .sign
+        default: return nil
+        }
+    }
+}
+
 struct Member: Identifiable, Hashable {
     var id = "", name = "", username = "", portrait = "", intro = "", age = "", ip = "", badge = "", uid = ""
     var level = 0, fans = 0, follows = 0, posts = 0, topics = 0, likes = 0, bars = 0
     var followed = false
+    var sex = 0
+    var birthday = "", birthdayVisible = ""
     init(_ n: Node = Node()) {
         id = n.text("id","user_id","uid","lz_uid")
         name = n.text("nameShow","name_show","show_nickname","showNickname","user_nickname","name","user_name","nickname").plain
@@ -87,6 +132,9 @@ struct Member: Identifiable, Hashable {
         likes = n.text("total_agree_num","agree_num").number
         bars = n["my_like_num"].int
         followed = n["has_concerned"].yes || n["is_follow"].yes
+        sex = n["sex"].int
+        birthday = n["birthday_info"]["birthday_time"].value
+        birthdayVisible = n["birthday_info"]["birthday_show_status"].value
     }
     var display: String { name.or(id.isEmpty ? "贴吧用户" : "用户 \(id)") }
     static func index(_ n: Node) -> [String:Member] {
@@ -129,7 +177,7 @@ struct HotTopic: Hashable, Identifiable {
 struct Ballot {
     struct Option: Identifiable { let id, text, picture: String; let votes: Int }
     let title: String, options: [Option], multi: Bool, voted: Bool, total: Int, deadline: Int, limit: Int
-    let tips: String, status: Int, selected: Set<String>
+    let tips: String, status: Int, selected: Set<String>, participants:Int
     func accepting(at now: Date) -> Bool {
         status == 0 && !voted && (deadline <= 0 || deadline.date > now)
     }
@@ -145,6 +193,7 @@ struct Ballot {
         status = n["status"].int
         voted = n["is_polled"].yes
         total = n.text("total_poll","total_num").number
+        participants = n.text("total_num","total_poll").number
         deadline = n["end_time"].int
         limit = n["options_count"].int
     }
@@ -209,6 +258,7 @@ struct Story: Identifiable {
     var replies = 0, likes = 0, views = 0, time = 0
     var pinned = false, good = false, liked = false, collected = false, isReply = false
     var ballot: Ballot?
+    var mark = ""
     var eventID = "", parentID = "", subID = "", eventLabel = ""
     var id: String { eventID.or(tid + (isReply ? ":\(pid)" : "")) }
     var link: String { "https://tieba.baidu.com/p/\(tid)" + (isReply && !pid.isEmpty ? "?pid=\(pid)#\(pid)" : "") }
@@ -256,6 +306,7 @@ struct Story: Identifiable {
         good = n["isGood"].yes || n["is_good"].yes
         liked = n["agree"]["hasAgree"].yes && n["agree"]["agreeType"].int != 1
         collected = n["collectStatus"].yes
+        mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
         ballot = Ballot(n["poll_info"])
     }
@@ -345,6 +396,17 @@ extension Array where Element: Identifiable {
 
 struct FilterRules: Codable, Equatable {
     var keywords = [String]()
+    var patterns:[String]?
+    var usernames:[String]?
+    private static let compiled = NSCache<NSString,NSRegularExpression>()
+    static func expression(_ pattern:String) -> NSRegularExpression? {
+        guard !pattern.clean.isEmpty else { return nil }
+        if let cached = compiled.object(forKey:pattern as NSString) { return cached }
+        guard let regex = try? NSRegularExpression(pattern:pattern) else { return nil }
+        compiled.countLimit = 128
+        compiled.setObject(regex,forKey:pattern as NSString)
+        return regex
+    }
     var members = [String:String]()
     var bars = [String]()
     var hidePinned = false
@@ -352,8 +414,20 @@ struct FilterRules: Codable, Equatable {
     var enabled = true
     func blocks(_ text: String, _ author: Member, forum: String = "") -> Bool {
         guard enabled else { return false }
-        return members[author.id] != nil || bars.contains(forum) ||
-            keywords.contains { !$0.clean.isEmpty && text.localizedCaseInsensitiveContains($0.clean) }
+        if hidesAuthor(author) || (!forum.isEmpty && bars.contains(forum)) { return true }
+        return matches(text)
+    }
+    func hidesAuthor(_ author:Member) -> Bool {
+        guard enabled else { return false }
+        if !author.id.isEmpty && members[author.id] != nil { return true }
+        let name = author.username.or(author.name)
+        return !name.isEmpty && (usernames ?? []).contains(name)
+    }
+    func matches(_ text:String) -> Bool {
+        guard enabled && !text.isEmpty else { return false }
+        if keywords.contains(where:{ !$0.clean.isEmpty && text.localizedCaseInsensitiveContains($0.clean) }) { return true }
+        let range = NSRange(text.startIndex...,in:text)
+        return (patterns ?? []).contains { Self.expression($0)?.firstMatch(in:text,range:range) != nil }
     }
     func hides(_ s: Story) -> Bool {
         (enabled && hidePinned && s.pinned) || blocks(s.title + "\n" + s.detail, s.author, forum:s.bar)

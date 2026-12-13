@@ -3,6 +3,7 @@ import CryptoKit
 
 struct Account: Codable, Identifiable, Equatable {
     var id = "", name = "", portrait = "", bduss = "", stoken = "", tbs = ""
+    var verifiedAt:Date?
     var cookie: String { "BDUSS=\(bduss); STOKEN=\(stoken)" }
 }
 
@@ -23,7 +24,7 @@ struct InteractionLimits: Equatable {
 
 enum Access {
     static let reads: Set<String> = [
-        "/c/s/login", "/c/s/initNickname", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
+        "/c/s/login", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
         "/c/u/feed/atme", "/c/f/post/threadstore", "/c/u/follow/followList",
         "/c/u/fans/page", "/c/f/forum/getforumlist", "/c/f/forum/like", "/c/f/forum/forumGuide",
         "/c/u/user/getUserBlackInfo", "/c/u/user/profile", "/mo/q/search/user", "/mo/q/search/forum",
@@ -246,6 +247,23 @@ struct Client {
     }
 
     func validated() async throws -> Account {
+        var current = try await verifySession()
+        if let expected = account?.id, !expected.isEmpty, current.id != expected {
+            throw Failure("当前登录账号已变化，请重新登录。")
+        }
+        if current.name.isEmpty || current.portrait.isEmpty {
+            let active = Client(account:current,safe:true,useMirror:false,cuid:cuid)
+            if let info = try? await active.rpc("GetUserInfo",["uid":current.id,"scr_w":1179]),
+               info["user"]["id"].value == current.id {
+                current.name = info["user"].text("nameShow","name").or(current.name)
+                current.portrait = info["user"]["portrait"].value.or(current.portrait)
+            }
+        }
+        try Task.checkCancellation()
+        current.verifiedAt = Date()
+        return current
+    }
+    private func verifySession() async throws -> Account {
         guard var a = account, !a.bduss.isEmpty else { throw Failure("登录尚未完成") }
         do {
             let info = try await form("/c/s/login", ["bdusstoken":a.bduss+"|null","channel_id":"","channel_uid":"","authsid":"null"])
@@ -268,11 +286,20 @@ struct Client {
 }
 
 extension Client {
+    static func profileChange(_ initial:Member, name:String, intro:String, sex:Int) throws -> [String:String] {
+        guard !name.clean.isEmpty, (0...2).contains(sex) else { throw Failure("请核对昵称和性别") }
+        var value = ["nick_name":name.clean,"intro":intro,"sex":String(sex),"cam":"",
+                     "need_cam_decrypt":"1","need_keep_nickname_flag":initial.name == name.clean ? "1":"0"]
+        // Preserve fields supplied by the server. Do not invent a birthday or change its visibility.
+        if !initial.birthday.isEmpty { value["birthday_time"] = initial.birthday }
+        if !initial.birthdayVisible.isEmpty { value["birthday_show_status"] = initial.birthdayVisible }
+        return value
+    }
     func sign(_ bar:Bar, bonus:Bool) async throws {
         _ = try await form("/c/c/forum/sign",["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"])
     }
     func likeBar(_ bar:Bar) async throws {
-        _ = try await form(bar.liked ? "/c/c/forum/unlike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
+        _ = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
     }
     func follow(_ user:Member) async throws {
         guard !user.portrait.isEmpty else { throw Failure("未获取到用户标识") }
@@ -386,16 +413,7 @@ extension Client {
         guard width > 0 && height > 0 else { throw Failure("无法获取图片尺寸") }
         return "#(pic,\(id),\(width),\(height))"
     }
-    func publish(_ draft:Draft, content:String) async throws -> String {
-        guard draft.uid == account?.id, draft.fid.number > 0, !draft.bar.isEmpty else { throw Failure("请重新确认发帖账号和目标贴吧") }
-        if draft.tid.isEmpty {
-            let params = ["content":content,"kw":draft.bar,"fid":draft.fid,"title":draft.title,"is_hide":draft.hidden ? "1":"0",
-                          "is_ntitle":draft.title.clean.isEmpty ? "1":"0","is_feedback":"0","reply_uid":"null","takephoto_num":"0",
-                          "name_show":account?.name ?? "","entrance_type":"1","vcode_tag":"12","new_vcode":"1",
-                          "anonymous":"1","call_from":"2","can_no_forum":"0"]
-            let d = try await form("/c/c/thread/add",params)
-            return d.text("tid","thread_id").or(d["thread"]["id"].value)
-        }
+    func replyFields(_ draft:Draft, content:String) -> Object {
         var data: Object = ["content":content,"fid":draft.fid,"kw":draft.bar,"tid":draft.tid,"name_show":account?.name ?? "",
                             "anonymous":"1","entrance_type":"0","can_no_forum":"0","is_ad":"0","floor_num":"0",
                             "new_vcode":"1","vcode_tag":"12","takephoto_num":"0","is_barrage":"0","is_feedback":"0"]
@@ -404,6 +422,24 @@ extension Client {
             data["quote_id"] = draft.pid; data["repostid"] = draft.pid; data["reply_uid"] = draft.authorID
             if draft.sub.isEmpty { data["post_from"] = "0" } else { data["sub_post_id"] = draft.sub }
         }
+        data["is_addition"] = "0"; data["is_giftpost"] = "0"; data["is_pictxt"] = "0"
+        data["is_show_bless"] = 0; data["is_twzhibo_thread"] = "0"; data["show_custom_figure"] = 0
+        if draft.pid.isEmpty { data["v_fid"] = ""; data["v_fname"] = "" }
+        return data
+    }
+    func publish(_ draft:Draft, content:String) async throws -> String {
+        guard draft.uid == account?.id, draft.fid.number > 0, !draft.bar.isEmpty else { throw Failure("请重新确认发帖账号和目标贴吧") }
+        if draft.tid.isEmpty {
+            let params = ["content":content,"kw":draft.bar,"fid":draft.fid,"title":draft.title,"is_hide":draft.hidden ? "1":"0",
+                          "is_ntitle":draft.title.clean.isEmpty ? "1":"0","is_feedback":"0","reply_uid":"null","takephoto_num":"0",
+                          "name_show":account?.name ?? "","entrance_type":"1","vcode_tag":"12","new_vcode":"1",
+                          "anonymous":"1","call_from":"2","can_no_forum":"0"]
+            let d = try await form("/c/c/thread/add",params)
+            let id = d.text("tid","thread_id").or(d["thread"]["id"].value)
+            guard id.number > 0 else { throw Failure("未收到帖子编号，请先在个人主页确认发布结果。") }
+            return id
+        }
+        let data = replyFields(draft,content:content)
         let result = try await rpc("AddPost",data)
         guard result["pid"].value.number > 0 else { throw Failure(result.text("msg","pre_msg").or("回帖未得到确认，请刷新后核对。")) }
         return result["pid"].value

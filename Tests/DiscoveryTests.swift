@@ -1,6 +1,16 @@
 import Foundation
 
 func testDiscovery() throws {
+    func entry(_ raw:String) -> EntryPoint? { URL(string:raw).flatMap(EntryPoint.parse) }
+    precondition(entry("tblite://forum/苹果") == .forum("苹果"))
+    precondition(entry("tblite://notifications/2") == .messages(2))
+    precondition(entry("tieba-lite://p/123?pid=456&spid=789") == .thread("123","456","789"))
+    precondition(entry("com.baidu.tieba://unidispatch/pb?tid=17&hightlight_anchor_pid=19") == .thread("17","19",""))
+    precondition(entry("https://tieba.baidu.com/f?kw=苹果") == .forum("苹果"))
+    precondition(entry("https://tieba.baidu.com.example.org/p/123") == nil)
+    precondition(entry("https://tieba.baidu.com/oksign") == nil)
+    precondition(entry("tieba-lite://thread/0") == nil)
+    precondition(entry("tblite://favorite") == .favorites)
     let all = SearchResults.parameters("耳机",forum:"",page:2,order:1,only:true)
     let bar = SearchResults.parameters("耳机",forum:"数码",page:1,order:1,only:false)
     precondition(all["ct"] == "1" && all["st"] == "5" && all["tt"] == "1" && all["fname"] == nil)

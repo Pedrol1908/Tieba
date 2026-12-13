@@ -36,6 +36,9 @@ struct CommentView: View {
                 Spacer()
                 menu
             }
+            if story.collected && story.mark == post.id {
+                Label("收藏位置",systemImage:"bookmark.fill").font(.caption).foregroundStyle(.tint)
+            }
             ContentView(parts:post.body)
             if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
             if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) {
@@ -98,7 +101,7 @@ struct CommentView: View {
                 Button("踩",systemImage:"hand.thumbsdown") { vote(true) }
                 Button("收藏到此楼",systemImage:"bookmark") {
                     Task {
-                        do { try await store.client.bookmark(story,mark:post.id); errorText = "已收藏到此楼" }
+                        do { try await store.client.bookmark(story,mark:post.id); errorText = "已收藏到此楼"; refresh() }
                         catch { errorText = error.localizedDescription }
                     }
                 }

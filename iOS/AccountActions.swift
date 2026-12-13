@@ -273,36 +273,58 @@ struct EditView:View {
     @State private var image:PhotosPickerItem?
     @State private var avatar:Attachment?
     @State private var working = false
-    @State private var ready = false
+    @State private var original:Member?
+    @State private var sex = 0
+    @State private var decodingAvatar = false
     var body:some View {
         Form {
             TextField("昵称",text:$nick)
+            Picker("性别",selection:$sex) {
+                Text("未设置").tag(0)
+                Text("男").tag(1)
+                Text("女").tag(2)
+            }
             TextField("个性签名",text:$intro,axis:.vertical).lineLimit(2...5)
             PhotosPicker(selection:$image,matching:.images) { Label("选择新头像",systemImage:"person.crop.circle") }
             if let avatar { Image(uiImage:avatar.preview).resizable().scaledToFill().frame(width:88,height:88).clipShape(Circle()) }
             if !message.isEmpty { Text(message).font(.footnote) }
             Button("保存修改") {
-                working = true
+                guard let original, original.id == store.selected, !working else { return }
+                working = true; message = ""
+                let client = store.client
                 Task {
                     defer { working = false }
                     do {
-                        let client = store.client
-                        _ = try await client.form("/c/c/profile/modify",["nick_name":nick.clean,"intro":intro,"need_keep_nickname_flag":"1"])
-                        message = "已保存资料"
-                        if let avatar { try await client.uploadAvatar(avatar.bytes); message = "已保存资料和头像" }
-                        if let a = try? await client.validated() { try store.store(a,activate:false) }
-                        store.revision += 1
+                        if nick.clean != original.name || intro != original.intro || sex != original.sex {
+                            let fields = try Client.profileChange(original,name:nick,intro:intro,sex:sex)
+                            _ = try await client.form("/c/c/profile/modify",fields)
+                            message = "已保存资料"
+                            self.original?.name = nick.clean; self.original?.intro = intro; self.original?.sex = sex
+                            store.revision += 1
+                        }
+                        if let avatar, store.canWrite, store.selected == original.id {
+                            try await client.uploadAvatar(avatar.bytes)
+                            message = message.isEmpty ? "已保存头像" : "已保存资料和头像"
+                            self.avatar = nil; image = nil; store.revision += 1
+                        }
+                        await store.refreshAccount(force:true)
                     } catch { message += " " + error.localizedDescription }
                 }
-            }.disabled(!store.canWrite || !ready || nick.clean.isEmpty || working)
-        }.navigationTitle("编辑资料")
+            }.disabled(!store.canWrite || original == nil || nick.clean.isEmpty || working || decodingAvatar ||
+                       (avatar == nil && nick.clean == original?.name && intro == original?.intro && sex == original?.sex))
+        }.disabled(working).navigationTitle("编辑资料")
         .task {
-            do { let p = try await store.client.person(store.selected); nick = p.name; intro = p.intro; ready = true }
+            do { let p = try await store.client.person(store.selected); nick = p.name; intro = p.intro; sex = p.sex; original = p }
             catch { message = error.localizedDescription }
         }
         .task(id:image) {
             if let image {
-                do { avatar = try await Attachment.decode(image,maximum:1024) }
+                decodingAvatar = true; avatar = nil
+                defer { decodingAvatar = false }
+                do {
+                    let item = try await Attachment.decode(image,maximum:1024)
+                    try Task.checkCancellation(); avatar = item
+                }
                 catch { message = error.localizedDescription }
             }
         }

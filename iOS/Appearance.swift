@@ -91,8 +91,9 @@ struct ThemeView:View {
                 }
             }
             Section {
+                let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"
                 PhotosPicker(selection:$item,matching:.images) {
-                    Label(store.wallpaper == nil ? "选择背景图" : "更换背景图",systemImage:"photo")
+                    Label(pickerTitle,systemImage:"photo")
                 }.disabled(busy)
                 if busy { ProgressView("正在保存") }
                 if store.wallpaper != nil {
