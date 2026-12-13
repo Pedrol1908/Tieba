@@ -234,10 +234,15 @@ struct Story: Identifiable {
         if title.isEmpty { title = String(detail.prefix(80)); detail = String(detail.dropFirst(80)) }
         if title.isEmpty { title = "查看帖子" }
         let who = n["author"].present ? n["author"] : (n["user"].present ? n["user"] : n["replyer"])
-        let key = n.text("authorId","author_id","user_id").or(who["id"].value)
-        author = users[key] ?? Member(who.present ? who : n)
-        if author.id.isEmpty { author.id = key }
-        if !who.present && key.isEmpty { author.id = "" }
+        let embedded = Member(who)
+        let key = n.text("authorId","author_id","user_id","lz_uid").or(embedded.id)
+        // The top-level id belongs to the thread, never to its author.
+        if let resolved = users[key], !key.isEmpty {
+            author = resolved
+        } else {
+            author = who.present ? embedded : Member(n)
+            author.id = key.number > 0 ? key : embedded.id
+        }
         pictures = n["media"].list.compactMap { $0.text("originPic","bigPic","big_pic","srcPic","src","small_pic","small_Pic").secureURL?.absoluteString }
         if pictures.isEmpty { pictures = segments.compactMap { $0.image.secureURL?.absoluteString } }
         let movie = n["videoInfo"].present ? n["videoInfo"] : n["video_info"]

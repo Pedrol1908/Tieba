@@ -13,6 +13,9 @@ func testDiscovery() throws {
     let feed = Node(["thread_personalized":[row],"thread_list":[["id":7,"forumId":5,"authorId":90],["id":8]]] as Object)
     let stories = Story.from(feed)
     precondition(stories.count == 2 && stories[0].reasons.count == 2 && stories[1].reasons.isEmpty)
+    precondition(stories[0].author.id == "90" && stories[1].author.id.isEmpty)
+    precondition(Story(Node(["id":"8","user_id":"12"])).author.id == "12")
+    precondition(Story(Node(["id":"7","user":["user_id":"14"]])).author.id == "14")
     let sent = try Client.feedback(stories[0],selected:[17,19],time:123)
     let args = try Node(json:Data(sent["dislike"]!.utf8)).list[0]
     precondition(args["tid"].int == 7 && args["dislike_ids"].value == "19,17" && args["extra"].value == "a,b")
@@ -22,6 +25,7 @@ func testDiscovery() throws {
     precondition(reply.canRemove(in:stories[0],viewer:"42",nested:false))
     precondition(reply.canRemove(in:stories[0],viewer:"90",nested:false))
     precondition(!reply.canRemove(in:stories[0],viewer:"91",nested:false))
+    precondition(!reply.canRemove(in:stories[0],viewer:"7",nested:false))
     precondition(!reply.canRemove(in:stories[0],viewer:"",nested:false))
     let thread = Comment(Node(["id":28,"floor":1,"author_id":90]))
     precondition(!thread.canRemove(in:stories[0],viewer:"90",nested:false))
