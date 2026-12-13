@@ -240,6 +240,7 @@ struct FeedView: View {
             }.frame(maxWidth:980).padding(.vertical,10).frame(maxWidth:.infinity)
         }
         .background { ReadingBackground() }
+        .readingScheme()
         .scrollPosition($position)
         .overlay(alignment:.bottomTrailing) {
             if let header { forumButton(header) }

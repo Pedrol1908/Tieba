@@ -102,6 +102,7 @@ struct ThreadView:View {
                 }.frame(maxWidth:840).frame(maxWidth:.infinity)
             }
             .background { ReadingBackground(grouped:false) }
+            .readingScheme()
             .refreshable { await fetch(0) }
             .onChange(of:target) { _,pid in
                 if !pid.isEmpty {

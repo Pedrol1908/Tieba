@@ -70,13 +70,18 @@ form_paths.update('/c/u/feed/'+name for name in msg.groups())
 pbroutes={urlsplit(routes[name]['path']).path for name in used}
 nonproto=requests&form_paths
 protobuf=(requests-form_paths)&pbroutes
-other=requests-form_paths-pbroutes
+wallpapers=(ios/'Wallpapers.swift').read_text(encoding='utf8')
+directory=re.search(r'static let endpoint = URL\(string:"(https://[^"]+)"\)',wallpapers)[1]
+assert directory == 'https://pages.huanchengfly.top/TiebaLite/wallpapers.json'
+static_files={urlsplit(directory).path}
+assert static_files <= requests-form_paths-pbroutes and 'read(WallpaperCatalog.endpoint,catalog:true)' in wallpapers
+other=requests-form_paths-pbroutes-static_files
 exceptions=component_table.split('## 其他固定接口的差异')[1].split('\n## ')[0]
 listed=re.findall(r'`(/[^` ]+)`',exceptions)
 assert Counter(listed) == Counter(other), (other-set(listed),set(listed)-other)
 assert form_paths-requests == {'/dc/common/tbs'}
 print('Non-protobuf Android GET/POST paths:',len(requests),'unique,',len(nonproto),'form/web,',
-      len(protobuf),'used via protobuf,',len(other),'different or unused')
+      len(protobuf),'used via protobuf,',len(static_files),'static directory,',len(other),'different or unused')
 for endpoint in routes.values():
     for key in ('request','response'):
         assert endpoint[key] in data['messages'], endpoint
@@ -90,6 +95,9 @@ app_version = re.search(r'(?m)^versionName=(\S+)',(root/'application.properties'
 ios_version = re.search(r'(?m)^MARKETING_VERSION\s*=\s*(\S+)',(root/'Tieba.xcconfig').read_text())[1]
 assert app_version == ios_version, (app_version,ios_version)
 android_palette = (base/'ui/common/theme/compose/TonalPalette.kt').read_text(encoding='utf8')
+android_wallpaper=(base/'adapters/TranslucentThemeColorAdapter.java').read_text(encoding='utf8')
+presets=re.findall(r'Color.parseColor\("#FF([0-9A-Fa-f]{6})"\)',android_wallpaper)
+assert len(presets)==5 and presets==re.findall(r'0x([0-9A-F]{6})',re.search(r'static let presets = \[([^\]]+)\]',wallpapers)[1])
 swift_palette = (ios/'ThemePalette.swift').read_text(encoding='utf8')
 stops = re.search(r'static let tones = \[([0-9, ]+)\]',swift_palette)[1].replace(' ','').split(',')
 swatches = {group + tone for group in ('neutral','neutralVariant','primary','secondary','tertiary') for tone in stops}

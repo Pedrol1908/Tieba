@@ -182,6 +182,23 @@ import Foundation
             let version = try await AppRelease.check()
             return version.build > 0 ? 1 : 0
         }
+        await check("Recommended wallpapers") {
+            let library = WallpaperLibrary.shared
+            let listing = try await library.catalog()
+            var found = 0
+            for url in listing.links {
+                do {
+                    let picture = try await library.image(url)
+                    let size = CGSize(width:CGFloat(picture.width),height:CGFloat(picture.height))
+                    let region = WallpaperCrop(source:size,aspect:0.46).region()
+                    let jpeg = try WallpaperImage.encode(picture,region:region)
+                    let preview = try WallpaperImage.decode(jpeg,edge:480,remote:true)
+                    if preview.width > 0,preview.height > 0 { found += 1 }
+                } catch { print("WALLPAPER error",error.localizedDescription) }
+            }
+            print("WALLPAPER decoded and cropped",found,"expected",listing.links.count,"cached list",listing.offline)
+            return found == listing.links.count && !listing.offline ? found : 0
+        }
         print("GUEST successful checks",passes)
         if passes == 0 { throw Failure("网络检查全部失败") }
     }

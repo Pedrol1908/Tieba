@@ -82,7 +82,7 @@
 | settings/Settings, settings/about/About | Settings.swift, App.swift | 只读模式、发布风险提示、版本信息、许可和致谢。 |
 | settings/block/BlockSettings, settings/block/blocklist/BlockKeyword, settings/block/blocklist/BlockList | Settings.swift, Models.swift | 文字和正则规则、用户 ID 和用户名、本地屏蔽贴吧、视频和置顶过滤，选择折叠或完全隐藏。账号级限制在用户资料页单独管理。 |
 | settings/habit/HabitSettings, settings/nav/MainNavSettings | Settings.swift, Discovery.swift | 排序、阅读偏好、双列、图片加载方式、首页栏目、启动页和底栏显示与顺序。 |
-| settings/custom/CustomSettings, settings/theme/AppTheme, MonetTest | Settings.swift, Components.swift, Appearance.swift, ThemePalette.swift | 明暗、强调色、顶栏、字号、自选照片取色、透明度和模糊。主题色阶页按上游的五组、每组十三档展示和复制色值。iOS 无法读取系统壁纸，使用应用主题色和 CIE L\* 色阶，颜色会与 Android Monet 不同。 |
+| settings/custom/CustomSettings, settings/theme/AppTheme, MonetTest | Settings.swift, Components.swift, Appearance.swift, ThemePalette.swift, Wallpapers.swift, WallpaperEditor.swift | 明暗、强调色、顶栏、字号、推荐壁纸、手动裁切、图片取色、透明度和模糊。主题色阶页按上游的五组、每组十三档展示和复制色值。iOS 无法读取系统壁纸，使用应用主题色和 CIE L\* 色阶，颜色会与 Android Monet 不同。 |
 | settings/more/MoreSettings, webview/WebView | Settings.swift, AccountActions.swift, App.swift | 缓存清理、公开版本检查。登录用非持久 WKWebView，站内解析部分链接，帖子网页可选应用内 Safari 或系统浏览器。 |
 | settings/oksign/OKSignSettings, settings/oksign/OKSignBlacklist | ForumTools.swift, Refresh.swift, Repository.swift, Transport.swift | 排除列表、延迟、批量签到、失败停止、每日签到和小组件来源参数。单吧签到显示服务器实际返回的经验增量。 |
 
@@ -109,7 +109,7 @@
 | --- | --- |
 | .MainActivityV2, .activities.MainActivity | SwiftUI 主应用和 NavigationStack。兼容 tblite 与 tieba-lite 两种 URL scheme。 |
 | .MainActivityIconThemed, .MainActivityIconInvert, .MainActivityIconOld | 设置中的应用图标页可选择默认、主题、反色或经典图标。使用系统的备用图标接口，主题图标使用上游的固定颜色。可用性受设备和系统设置限制。 |
-| .activities.AppFontSizeActivity, .activities.TranslucentThemeActivity | 设置里调整字号，选照片作背景，设置透明度、模糊和主题色。缺少上游推荐壁纸和背景裁切界面。 |
+| .activities.AppFontSizeActivity, .activities.TranslucentThemeActivity | 设置里调整字号、选择照片或推荐壁纸、按窗口比例裁切、调整阅读底色、透明度、模糊和主题色。底色用于阅读区域，正文图片减淡。取色算法和模糊效果与 Android 有差异。 |
 | .ui.page.photoview.PhotoViewActivity | 大图切换、缩放、保存、分享、收藏表情。对带贴吧、帖子及图片 ID 的内容，使用 picpage 查询前后图片、读取原图和定位所在楼层。接口失败或当前图片不匹配时保留本地列表。 |
 | .ui.page.user.edit.EditProfileActivity, com.yalantis.ucrop.UCropActivity | 个人资料、系统选图和头像裁切。支持缩放、拖动和圆形预览，点保存修改后才上传。 |
 | .activities.OKSignActivity, .services.OKSignTileService | 用 iOS 快捷指令打开签到页面。不会通过外部链接直接提交签到。 |
@@ -119,11 +119,10 @@
 
 ## 其他固定接口的差异
 
-对上游 Retrofit 接口中除 OfficialProtobufTiebaApi.kt 之外的固定 GET、POST 地址按路径去重，共 59 条。排除主机、查询串和运行时传入的网址。Swift 表单、上传和网页请求使用其中 38 条，另外 8 条路径由实际使用的 Protobuf 请求覆盖。以下 13 条路径在当前 iOS 客户端中没有同路径请求。路径相同不能证明参数和响应相同，路径不同也不一定意味着少了一个功能。
+对上游 Retrofit 接口中除 OfficialProtobufTiebaApi.kt 之外的固定 GET、POST 地址按路径去重，共 59 条。排除主机、查询串和运行时传入的网址。Swift 表单、上传和网页请求使用其中 38 条，8 条路径由实际使用的 Protobuf 请求覆盖，1 条为推荐壁纸目录。以下 12 条路径在当前 iOS 客户端中没有同路径请求。路径相同不能证明参数和响应相同，路径不同也不一定意味着少了一个功能。
 
 | 上游路径 | iOS 处理方式和仍待核对的差异 |
 | --- | --- |
-| `/TiebaLite/wallpapers.json` | Android 半透明主题页可选推荐壁纸并裁切。iOS 支持本地图片、取色、透明度与模糊，推荐壁纸和手动裁切仍缺。2026 年 12 月 13 日核对时，上游目录地址跳转到 HTTP。单独访问目标的 HTTPS 地址得到 7 条图像网址，未验证每张图片可下载。 |
 | `/c/f/forum/forumrecommend` | 有协议定义。在当前 Android 页面中未找到直接使用该推荐接口的调用。iOS「发现更多」列出 8 个固定入口，不能当成来自服务器的推荐。 |
 | `/c/c/forum/unlike` | 使用上游另一条取消关注贴吧的接口 unfavolike，需验证真实回执。 |
 | `/f`、`/mg/o/getForumHome`、`/mg/o/profile` | 吧页和个人资料走 FrsPage、Profile 等接口。网页分享地址不计为请求调用。 |

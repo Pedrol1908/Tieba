@@ -1,6 +1,5 @@
 import SwiftUI
 import SafariServices
-import ImageIO
 import CoreImage
 
 struct ThemeOptions:Codable {
@@ -8,6 +7,7 @@ struct ThemeOptions:Codable {
     var opacity = 0.32, blur = 6.0
     var enabled = false, usePicture = false
     var night:NightPalette?
+    var pictureDark:Bool?
     var color:Color { Color(red:red,green:green,blue:blue) }
     mutating func set(_ color:Color) {
         var r:CGFloat = 0, g:CGFloat = 0, b:CGFloat = 0, a:CGFloat = 0
@@ -16,14 +16,6 @@ struct ThemeOptions:Codable {
         }
     }
     static var file:URL { URL.applicationSupportDirectory.appending(path:"ReadingBackground.jpg") }
-    static func decode(_ data:Data) async throws -> Data {
-        let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceThumbnailMaxPixelSize:1600,kCGImageSourceCreateThumbnailWithTransform:true]
-        guard let source = CGImageSourceCreateWithData(data as CFData,nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
-              let jpeg = UIImage(cgImage:image).jpegData(compressionQuality:0.85) else { throw Failure("无法读取这张图片") }
-        return jpeg
-    }
     static func extract(_ image:UIImage) -> Color? {
         guard let input = CIImage(image:image), let filter = CIFilter(name:"CIAreaAverage",
             parameters:[kCIInputImageKey:input,kCIInputExtentKey:CIVector(cgRect:input.extent)]),
@@ -37,6 +29,20 @@ struct ThemeOptions:Codable {
         guard base.getHue(&h,saturation:&s,brightness:&b,alpha:&a) else { return nil }
         return Color(hue:h,saturation:max(0.45,s),brightness:min(0.78,max(0.50,b)))
     }
+}
+
+private struct ReadingScheme:ViewModifier {
+    @EnvironmentObject var store:Store
+    @Environment(\.colorScheme) var scheme
+    @Environment(\.accessibilityReduceTransparency) var reduce
+    func body(content:Content) -> some View {
+        let style = store.prefs.theme
+        let chosen = (style?.usePicture == true && store.wallpaper != nil && !reduce) ? style?.pictureDark : nil
+        content.environment(\.colorScheme,chosen.map { $0 ? .dark : .light } ?? scheme)
+    }
+}
+extension View {
+    func readingScheme() -> some View { modifier(ReadingScheme()) }
 }
 
 private extension NightPalette {
@@ -83,18 +89,32 @@ struct ThemeView:View {
     @EnvironmentObject var store:Store
     @State private var issue = ""
     @State private var busy = false
+    @State private var candidate:WallpaperSelection?
+    @State private var showRemote = false
     private var options:Binding<ThemeOptions> {
         Binding(get:{ store.prefs.theme ?? ThemeOptions() },set:{ store.prefs.theme = $0 })
     }
     var body:some View {
         Form {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "wallpaper" {
+                Button("载入裁切样图") {
+                    do { candidate = try WallpaperSelection.sample() }
+                    catch { issue = error.localizedDescription }
+                }.accessibilityIdentifier("wallpaper.fixture")
+            }
+            #endif
             Section("预览") {
                 VStack(alignment:.leading,spacing:12) {
                     Label("贴吧 Lite",systemImage:"bubble.left.and.text.bubble.right.fill").font(.headline).foregroundStyle(.tint)
                     Text("一起聊聊今天的新鲜事").font(.title3.bold())
                     Text("图片仅保存在当前设备。").font(.subheadline).foregroundStyle(.secondary)
+                    if let image = store.wallpaper?.cgImage {
+                        Text("\(image.width) × \(image.height)").font(.caption.monospacedDigit())
+                            .accessibilityIdentifier("wallpaper.saved")
+                    }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding()
-                .listRowBackground(ReadingBackground(grouped:false))
+                .readingScheme().listRowBackground(ReadingBackground(grouped:false).readingScheme())
             }
             Section("主题色") {
                 Toggle("使用自定义颜色",isOn:options.enabled)
@@ -102,6 +122,9 @@ struct ThemeView:View {
                     var style = options.wrappedValue; style.set(color); options.wrappedValue = style
                 }),supportsOpacity:false)
                 if let image = store.wallpaper {
+                    if let picture = image.cgImage {
+                        WallpaperSwatches(picture:picture,style:options)
+                    }
                     Button("从背景图提取主题色",systemImage:"eyedropper") {
                         if let color = ThemeOptions.extract(image) {
                             var style = options.wrappedValue; style.set(color); options.wrappedValue = style
@@ -128,34 +151,68 @@ struct ThemeView:View {
             } header: { Text("夜间配色") } footer: {
                 Text("深色模式下用于帖子列表、吧页和正文。")
             }
-            Section {
-                let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"
-                ImagePickerButton(title:pickerTitle,icon:"photo",busy:$busy,message:$issue) { data in
-                    let jpeg = try await ThemeOptions.decode(data)
-                    try Task.checkCancellation()
-                    try FileManager.default.createDirectory(at:URL.applicationSupportDirectory,withIntermediateDirectories:true)
-                    try jpeg.write(to:ThemeOptions.file,options:[.atomic,.completeFileProtection])
-                    store.wallpaper = UIImage(data:jpeg); options.usePicture.wrappedValue = true
-                }
-                if busy { ProgressView("正在保存") }
-                if store.wallpaper != nil {
-                    Toggle("显示阅读背景",isOn:options.usePicture)
-                    LabeledContent("不透明度",value:"\(Int(options.wrappedValue.opacity*100))%")
-                    Slider(value:options.opacity,in:0.05...0.7,step:0.05)
-                    LabeledContent("模糊半径",value:"\(Int(options.wrappedValue.blur))")
-                    Slider(value:options.blur,in:0...30,step:1)
-                    Button("移除背景图",role:.destructive) {
-                        do {
-                            try FileManager.default.removeItem(at:ThemeOptions.file)
-                            store.wallpaper = nil; options.usePicture.wrappedValue = false
-                        } catch { issue = error.localizedDescription }
-                    }
-                }
-            } header: { Text("阅读背景") } footer: {
-                Text("用于帖子列表和正文。启用系统的「降低透明度」时自动隐藏。")
-            }
+            pictureSettings
             if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
         }.navigationTitle("颜色与背景")
+        .fullScreenCover(item:$candidate) { item in WallpaperEditor(source:item,apply:save) }
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear {
+            if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "crop" {
+                candidate = try? WallpaperSelection.sample()
+            }
+        }
+        #endif
+    }
+    private func save(_ jpeg:Data) throws {
+        guard let image = UIImage(data:jpeg), image.cgImage != nil else { throw Failure("无法读取裁切结果") }
+        try FileManager.default.createDirectory(at:URL.applicationSupportDirectory,withIntermediateDirectories:true)
+        try jpeg.write(to:ThemeOptions.file,options:[.atomic,.completeFileProtection])
+        store.wallpaper = image
+        options.usePicture.wrappedValue = true
+        issue = ""
+    }
+    @ViewBuilder private var pictureSettings:some View {
+        Section {
+            let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"
+            ImagePickerButton(title:pickerTitle,icon:"photo",busy:$busy,message:$issue) { data in
+                let selection = try await WallpaperSelection.local(data)
+                try Task.checkCancellation()
+                candidate = selection
+            }.disabled(showRemote)
+            if busy { ProgressView("正在读取图片") }
+            Button(showRemote ? "收起推荐壁纸" : "查看推荐壁纸",systemImage:"photo.stack") {
+                showRemote.toggle()
+            }.disabled(busy)
+            if showRemote { WallpaperRecommendations(selection:$candidate) }
+        } header: { Text("阅读背景") } footer: {
+            Text("打开推荐壁纸时会连接 pages.huanchengfly.top 和 ftp.bmp.ovh。不会发送你的贴吧账号信息。")
+        }
+        if let image = store.wallpaper?.cgImage {
+            Section {
+                HStack {
+                    Image(decorative:image,scale:1).resizable().scaledToFit().frame(width:58,height:76)
+                    Text("当前背景图").font(.subheadline)
+                }
+                Toggle("显示阅读背景",isOn:options.usePicture)
+                Picker("阅读底色",selection:options.pictureDark) {
+                    Text("随主题").tag(nil as Bool?)
+                    Text("浅色").tag(false as Bool?)
+                    Text("深色").tag(true as Bool?)
+                }.pickerStyle(.segmented)
+                LabeledContent("不透明度",value:"\(Int((options.wrappedValue.opacity*255).rounded())) / 255")
+                Slider(value:options.opacity,in:0...1,step:1.0/255).accessibilityLabel("不透明度")
+                LabeledContent("模糊半径",value:"\(Int(options.wrappedValue.blur))")
+                Slider(value:options.blur,in:0...100,step:1).accessibilityLabel("模糊半径")
+                Button("移除背景图",role:.destructive) {
+                    do {
+                        try FileManager.default.removeItem(at:ThemeOptions.file)
+                        store.wallpaper = nil; options.usePicture.wrappedValue = false
+                    } catch { issue = error.localizedDescription }
+                }.accessibilityIdentifier("wallpaper.remove")
+            } footer: {
+                Text("底色只在显示背景图时生效。正文区域会减淡图片，系统启用「降低透明度」时自动隐藏。")
+            }
+        }
     }
 }
 

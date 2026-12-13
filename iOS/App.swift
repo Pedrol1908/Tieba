@@ -467,7 +467,7 @@ struct RootView: View {
                    let child = try? await store.client.subcomments(thread.story,post:post.id,sub:"",page:1).children.first {
                     store.path = [.nested(first.tid,post.id,child.id)]
                 }
-            case "theme": store.path = [.theme]
+            case "theme","wallpaper","crop": store.path = [.theme]
             case "palette": store.path = [.palette]
             case "icons": store.path = [.icons]
             case "emotes": store.draft = Draft(bar:"苹果",tid:"1")

@@ -38,7 +38,7 @@ if [[ $1 == interactions ]]; then
   python3 - <<'PY'
 import json
 r=json.load(open('build/interactions.json'))
-assert r['passedTests'] >= 6 and r['failedTests'] == 0 and r['skippedTests'] == 0
+assert r['passedTests'] >= 7 and r['failedTests'] == 0 and r['skippedTests'] == 0
 PY
   exit 0
 fi
@@ -64,9 +64,9 @@ PY
   xcrun simctl bootstatus "$device" -b
   xcrun simctl install "$device" "$app"
   prefix="ipad-"
-  screens=(home thread preview)
+  screens=(home thread crop preview)
 else
-  screens=(home forum thread nested lookup settings theme icons palette emotes search gallery preview)
+  screens=(home forum thread nested lookup settings theme crop icons palette emotes search gallery preview)
 fi
 xcrun swiftc Tools/ScreenCheck.swift -o build/check-screen
 launch="build/${prefix}launch.txt"
@@ -78,7 +78,7 @@ for screen in "${screens[@]}"; do
   if [[ "$screen" == lookup || "$screen" == preview ]]; then xcrun simctl ui "$device" appearance light; fi
   SIMCTL_CHILD_TIEBA_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee -a "$launch"
   case "$screen" in
-    lookup|settings|theme|icons|palette|emotes) sleep 9 ;;
+    lookup|settings|theme|crop|icons|palette|emotes) sleep 9 ;;
     nested|search|gallery) sleep 23 ;;
     preview) sleep 32 ;;
     *) sleep 15 ;;

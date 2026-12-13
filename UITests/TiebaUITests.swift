@@ -99,6 +99,54 @@ final class TiebaUITests:XCTestCase {
         tap(black)
         XCTAssertTrue(black.isSelected)
     }
+    func testWallpaperCropCancelSaveAndRelaunch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "wallpaper"
+        app.launch()
+        let pick = element(app,"wallpaper.fixture")
+        let saved = element(app,"wallpaper.saved")
+        let crop = element(app,"wallpaper.crop")
+        let slider = app.sliders["wallpaper.zoom"]
+        let remove = element(app,"wallpaper.remove")
+        tap(pick)
+        XCTAssertTrue(crop.waitForExistence(timeout:15))
+        XCTAssertTrue(slider.waitForExistence(timeout:10))
+        let first = crop.value as? String
+        XCTAssertNotNil(first)
+        slider.adjust(toNormalizedSliderPosition:0.45)
+        let enlarged = crop.value as? String
+        XCTAssertNotEqual(first,enlarged)
+        let start = crop.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        start.press(forDuration:0.2,thenDragTo:crop.coordinate(withNormalizedOffset:CGVector(dx:0.7,dy:0.7)))
+        XCTAssertNotEqual(enlarged,crop.value as? String)
+        tap(element(app,"wallpaper.reset"))
+        XCTAssertEqual(first,crop.value as? String)
+        slider.adjust(toNormalizedSliderPosition:0.25)
+        tap(element(app,"wallpaper.apply"))
+        XCTAssertTrue(saved.waitForExistence(timeout:20))
+        let size = saved.label
+        XCTAssertTrue(size.contains("×"))
+        tap(pick)
+        tap(element(app,"wallpaper.cancel"))
+        XCTAssertTrue(saved.waitForExistence(timeout:15))
+        XCTAssertEqual(size,saved.label)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(saved.waitForExistence(timeout:25))
+        XCTAssertEqual(size,saved.label)
+        for _ in 0..<4 {
+            if remove.exists && remove.isHittable { break }
+            app.swipeUp()
+        }
+        tap(remove)
+        XCTAssertTrue(remove.waitForNonExistence(timeout:10))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(pick.waitForExistence(timeout:25))
+        XCTAssertFalse(saved.exists)
+    }
     func testSharePreviewOpensForumAndReturns() {
         continueAfterFailure = false
         let app = XCUIApplication()

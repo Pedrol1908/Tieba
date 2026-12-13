@@ -118,7 +118,12 @@ struct SettingsView:View {
                 Button("清理图片和网络缓存") {
                     Pictures.thumbnails.removeAllObjects()
                     URLCache.shared.removeAllCachedResponses()
-                    store.alert = "缓存已清理"
+                    Task {
+                        do {
+                            try await WallpaperLibrary.shared.clear()
+                            store.alert = "缓存已清理"
+                        } catch { store.alert = "推荐壁纸缓存清理失败，\(error.localizedDescription)" }
+                    }
                 }
                 Button("清空浏览和搜索记录",role:.destructive) { clear = true }
                 row("关于与致谢","info.circle",.about)

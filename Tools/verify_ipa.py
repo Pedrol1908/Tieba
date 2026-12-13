@@ -37,7 +37,8 @@ with zipfile.ZipFile(ipa) as z:
     assert z.read(prefix+'Assets.car')
     plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))
     data = z.read(prefix+'Tieba')
-    for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests','本地图片预览'.encode()]:
+    for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests',b'wallpaper.fixture',
+                      '载入裁切样图'.encode(),'本地图片预览'.encode()]:
         assert forbidden not in data, 'debug/test component in release binary'
     magic,arch,subtype,kind,ncmds = struct.unpack_from('<5I',data)
     assert magic==0xfeedfacf and arch==0x0100000c and kind==2
