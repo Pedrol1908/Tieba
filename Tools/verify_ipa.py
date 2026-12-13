@@ -17,7 +17,7 @@ with zipfile.ZipFile(ipa) as z:
     assert info['CFBundleExecutable']=='Tieba'
     assert info['DTPlatformName']=='iphoneos' and info['MinimumOSVersion']=='27.0'
     assert int(info['DTSDKName'].removeprefix('iphoneos').split('.')[0])>=27
-    for f in ['Schema.json','LICENSE']:
+    for f in ['Schema.json','Emotes.json','LICENSE']:
         assert z.read(prefix+f).replace(b'\r\n',b'\n') == (root/('iOS/'+f if f.endswith('json') else f)).read_bytes().replace(b'\r\n',b'\n')
     assert z.read(prefix+'Assets.car')
     plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))

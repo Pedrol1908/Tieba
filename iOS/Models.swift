@@ -150,16 +150,40 @@ struct Ballot {
     }
 }
 
+struct Emote: Decodable,Identifiable {
+    let id, name:String
+    let data:Data?
+    static let catalog:[Emote] = {
+        guard let url = Bundle.main.url(forResource:"Emotes",withExtension:"json"),
+              let data = try? Data(contentsOf:url) else { return [] }
+        return (try? JSONDecoder().decode([Emote].self,from:data)) ?? []
+    }()
+    static let byID = Dictionary(catalog.map { ($0.id,$0) },uniquingKeysWith:{ old,_ in old })
+    static func key(_ raw:String) -> String {
+        if raw == "image_emoticon" { return "image_emoticon1" }
+        guard raw.hasPrefix("image_emoticon"), let n = Int(raw.dropFirst("image_emoticon".count)),
+              (1...9999).contains(n) else { return "" }
+        return "image_emoticon\(n)"
+    }
+    var url:URL? {
+        let key = Self.key(id)
+        return key.isEmpty ? nil : URL(string:"https://static.tieba.baidu.com/tb/editor/images/client/\(key).png")
+    }
+    var code:String { "#(\(name))" }
+}
+
 struct Segment: Hashable {
-    var text = "", image = "", link = "", voice = "", uid = ""
+    var text = "", image = "", link = "", voice = "", uid = "", emote = "", label = ""
     init(_ n: Node) {
         let kind = n["type"].int
         text = n.text("text","content").or(n.value)
         if kind == 3 || kind == 20 || !n["originSrc"].value.isEmpty {
-            image = n.text("originSrc","bigCdnSrc","bigSrc","cdnSrc","src","originPic","bigPic").or(n["memeInfo"].text("pic_url","url"))
+            image = n.text("originSrc","bigCdnSrc","bigSrc","cdnSrc","src","originPic","bigPic").or(n["memeInfo"].text("picUrl","pic_url","url","thumbnail"))
             if !image.isEmpty { text = "" }
         } else if kind == 2 {
-            text = n.text("c").or(text)
+            emote = Emote.key(text)
+            label = n.text("c").or(Emote.byID[emote]?.name ?? "")
+            if !label.isEmpty { text = "#(\(label))" }
         } else if kind == 10 || n["voiceMD5"].present {
             let md5 = n.text("voiceMD5","voice_md5")
             if !md5.isEmpty { voice = "https://c.tieba.baidu.com/c/p/voice?voice_md5=\(md5.encoded)&play_from=pb_voice_play" }

@@ -6,6 +6,21 @@ struct Account: Codable, Identifiable, Equatable {
     var cookie: String { "BDUSS=\(bduss); STOKEN=\(stoken)" }
 }
 
+struct InteractionLimits: Equatable {
+    var follow = false, interact = false, chat = false
+    static let all = InteractionLimits(follow:true,interact:true,chat:true)
+    var parameter:String {
+        "{\"follow\":\(follow ? 1:0),\"interact\":\(interact ? 1:0),\"chat\":\(chat ? 1:0)}"
+    }
+    static func read(_ root:Node) throws -> Self {
+        let flags = root["perm_list"]
+        guard ["follow","interact","chat"].allSatisfy({ ["0","1"].contains(flags[$0].value) }) else {
+            throw Failure("未收到完整的互动权限，请稍后重试。")
+        }
+        return Self(follow:flags["follow"].yes,interact:flags["interact"].yes,chat:flags["chat"].yes)
+    }
+}
+
 enum Access {
     static let reads: Set<String> = [
         "/c/s/login", "/c/s/initNickname", "/c/s/msg", "/c/s/searchpost", "/c/u/feed/replyme",
@@ -260,9 +275,13 @@ extension Client {
         guard !user.portrait.isEmpty else { throw Failure("未获取到用户标识") }
         _ = try await form(user.followed ? "/c/c/user/unfollow":"/c/c/user/follow",["portrait":user.portrait,"authsid":"null"])
     }
-    func block(_ user:Member, value:Bool) async throws {
-        let flags = value ? #"{"follow":1,"interact":1,"chat":1}"# : #"{"follow":0,"interact":0,"chat":0}"#
-        _ = try await form("/c/c/user/setUserBlack",["black_uid":user.id,"perm_list":flags])
+    func limits(_ uid:String) async throws -> InteractionLimits {
+        guard account != nil, uid.number > 0, uid != account?.id else { throw Failure("请确认当前账号与目标用户") }
+        return try InteractionLimits.read(await form("/c/u/user/getUserBlackInfo",["black_uid":uid]))
+    }
+    func restrict(_ uid:String, to limits:InteractionLimits) async throws {
+        guard uid.number > 0, uid != account?.id else { throw Failure("目标用户无效") }
+        _ = try await form("/c/c/user/setUserBlack",["black_uid":uid,"perm_list":limits.parameter])
     }
     func vote(_ story:Story, ids:[String]) async throws {
         guard !ids.isEmpty else { throw Failure("请选择投票选项") }

@@ -86,12 +86,13 @@ enum Pictures {
               bytes.count <= 64 * 1024 * 1024 else { throw Failure("图片下载失败") }
         return bytes
     }
-    static func image(_ url:URL, size:Int) async throws -> UIImage {
+    static func image(_ url:URL, size:Int, animate:Bool = false) async throws -> UIImage {
         let key = "\(url)|\(size)" as NSString
-        if let cached = thumbnails.object(forKey:key) { return cached }
+        if !animate, let cached = thumbnails.object(forKey:key) { return cached }
         let bytes = try await data(url)
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(bytes as CFData,nil) else { throw Failure("无法读取图片") }
+        if animate, let movie = try animation(source,size:size) { return movie }
         let opts: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceThumbnailMaxPixelSize:size,
                                     kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceShouldCacheImmediately:true]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source,0,opts as CFDictionary) else { throw Failure("无法解码图片") }
@@ -101,6 +102,33 @@ enum Pictures {
             thumbnails.setObject(result,forKey:key,cost:cg.bytesPerRow*cg.height)
         }
         return result
+    }
+    // Bound decoded memory, even for images with many frames. Larger files show the poster.
+    private static func animation(_ source:CGImageSource, size:Int) throws -> UIImage? {
+        let count = CGImageSourceGetCount(source)
+        guard (2...200).contains(count),
+              let kind = CGImageSourceGetType(source) as String?,
+              ["com.compuserve.gif","public.png","org.webmproject.webp"].contains(kind) else { return nil }
+        let budget = 28 * 1024 * 1024
+        let dimension = min(size, Int(sqrt(Double(budget / count / 4))))
+        let options:[CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceThumbnailMaxPixelSize:dimension,kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceShouldCacheImmediately:true]
+        var frames:[UIImage] = [], seconds = 0.0, memory = 0
+        for index in 0..<count {
+            try Task.checkCancellation()
+            guard let frame = CGImageSourceCreateThumbnailAtIndex(source,index,options as CFDictionary) else { return nil }
+            memory += frame.bytesPerRow * frame.height
+            if memory > budget { return nil }
+            let fields = CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [String:Any]
+            let meta = (fields?["{GIF}"] ?? fields?["{PNG}"] ?? fields?["{WebP}"]) as? [String:Any]
+            let delay = (meta?["UnclampedDelayTime"] ?? meta?["DelayTime"]) as? Double ?? 0.1
+            let duration = (0.02...10).contains(delay) ? delay : 0.1
+            let repeatCount = min(100,max(1,Int((duration / 0.02).rounded())))
+            frames.append(contentsOf:repeatElement(UIImage(cgImage:frame),count:repeatCount))
+            seconds += duration
+        }
+        return UIImage.animatedImage(with:frames,duration:seconds)
     }
     static func save(_ url:URL) async throws {
         let bytes = try await data(url)
@@ -209,13 +237,14 @@ private struct FullPhoto: View {
     @State private var image:UIImage?
     @State private var problem = ""
     @State private var reload = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Group {
             if let image { ZoomImage(image:image) }
             else if !problem.isEmpty { StatusView(message:problem,retry:{ reload += 1 }) }
             else { ProgressView() }
         }.task(id:reload) {
-            do { problem = ""; image = try await Pictures.image(url,size:5000) }
+            do { problem = ""; image = try await Pictures.image(url,size:5000,animate:!reduceMotion) }
             catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
@@ -244,6 +273,15 @@ struct GalleryView: View {
                 Text("\(index+1) / \(links.count)").monospacedDigit()
                 Spacer()
                 if let url = links[index].secureURL {
+                    Button("收藏表情",systemImage:"face.smiling") {
+                        guard !saving else { return }
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do { try await SavedSticker.add(url); result = "已收藏到本机表情" }
+                            catch { result = error.localizedDescription }
+                        }
+                    }.labelStyle(.iconOnly).disabled(saving)
                     ShareLink(item:url).labelStyle(.iconOnly)
                     Button("保存图片",systemImage:"square.and.arrow.down") { save(url) }
                         .labelStyle(.iconOnly).disabled(saving)

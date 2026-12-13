@@ -127,21 +127,36 @@ struct CommentView: View {
 }
 
 private enum Block {
-    case text(AttributedString), photo(Int), audio(URL)
+    case text(Text), photo(Int), audio(URL)
 }
 struct ContentView: View {
     let parts:[Segment]
     @EnvironmentObject var store:Store
     @State private var gallery:GallerySelection?
+    @State private var emotesLoaded = false
     var images:[String] { parts.map(\.image).filter { $0.secureURL != nil } }
     private var blocks:[Block] {
         var out:[Block] = [], line = AttributedString(), pic = 0
+        var richLine:Text?
+        func append(_ text:Text) {
+            if let start = richLine { richLine = Text("\(start)\(text)") } else { richLine = text }
+        }
+        func appendText() {
+            if !line.characters.isEmpty { append(Text(line)); line = AttributedString() }
+        }
         func flush() {
-            if !line.characters.isEmpty { out.append(.text(line)); line = AttributedString() }
+            appendText()
+            if let text = richLine { out.append(.text(text)); richLine = nil }
         }
         for p in parts {
             if p.image.secureURL != nil { flush(); out.append(.photo(pic)); pic += 1; continue }
             if let audio = p.voice.secureURL { flush(); out.append(.audio(audio)); continue }
+            if !p.emote.isEmpty && store.prefs.showPictures,
+               let icon = Emoticons.inline(p.emote,points:18 * store.prefs.fontScale) {
+                appendText()
+                append(Text(icon).baselineOffset(-3))
+                continue
+            }
             var rich = AttributedString(p.text.or(p.link))
             if p.uid.number > 0 { rich.link = URL(string:"tieba-lite://user/\(p.uid)") }
             else if let url = p.link.secureURL { rich.link = url }
@@ -151,13 +166,14 @@ struct ContentView: View {
         return out
     }
     var body:some View {
+        let _ = emotesLoaded
         let items = blocks
         let links = images
         VStack(alignment:.leading,spacing:9) {
             ForEach(items.indices,id:\.self) { i in
                 switch items[i] {
                 case let .text(text):
-                    Text(text).font(.system(size:17 * store.prefs.fontScale)).lineSpacing(5)
+                    text.font(.system(size:17 * store.prefs.fontScale)).lineSpacing(5)
                         .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
                         .environment(\.openURL,OpenURLAction { url in store.followURL(url) ? .handled : .systemAction })
                 case let .photo(index):
@@ -173,21 +189,45 @@ struct ContentView: View {
                 case let .audio(url): PlayerView(url:url,audio:true)
                 }
             }
+        }.task(id:parts) {
+            if store.prefs.showPictures && parts.contains(where:{ !$0.emote.isEmpty }) {
+                if await Emoticons.learn(parts) { emotesLoaded.toggle() }
+            }
         }.fullScreenCover(item:$gallery) { item in GalleryView(selection:item) }
     }
 }
+private struct AnimatedPhoto:UIViewRepresentable {
+    let image:UIImage
+    func makeUIView(context:Context) -> UIImageView {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow,for:.vertical)
+        return view
+    }
+    func updateUIView(_ view:UIImageView,context:Context) {
+        if view.image !== image { view.image = image }
+    }
+}
+
 private struct InlinePhoto:View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var url:URL?
     @State private var image:UIImage?
     @State private var failed = false
     var body:some View {
         Group {
-            if let image { Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:640) }
+            if let image {
+                if image.images != nil {
+                    AnimatedPhoto(image:image).aspectRatio(image.size,contentMode:.fit).frame(maxHeight:640)
+                } else { Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:640) }
+            }
             else if failed { Label("轻触载入原图",systemImage:"photo") }
             else { ProgressView().frame(height:140).frame(maxWidth:.infinity) }
         }.clipShape(.rect(cornerRadius:12)).task(id:url) {
+            image = nil; failed = false
             guard let url else { return }
-            do { image = try await Pictures.image(url,size:1200) }
+            do { image = try await Pictures.image(url,size:1200,animate:!reduceMotion) }
             catch { if !Task.isCancelled { failed = true } }
         }
     }

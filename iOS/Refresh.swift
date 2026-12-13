@@ -45,8 +45,11 @@ extension Store {
         let tomorrow = Calendar.current.date(byAdding:.day,value:1,to:today) ?? now.addingTimeInterval(86400)
         let due = today > now || prefs.lastAutoDay != RefreshPolicy.dateToken(now) ? max(today,now.addingTimeInterval(60)) : tomorrow
         request.earliestBeginDate = notificationsEnabled ? min(autoEnabled ? due:tomorrow,now.addingTimeInterval(1800)) : due
-        do { try scheduler.submit(request) }
-        catch { lastBackgroundError = "系统未接受后台刷新，请检查设置中的后台 App 刷新。应用仍会在打开时检查。" }
+        Task { @MainActor in
+            guard autoEnabled || notificationsEnabled else { return }
+            do { try await scheduler.submitTaskRequest(request); lastBackgroundError = "" }
+            catch { lastBackgroundError = "系统未接受后台刷新，请检查设置中的后台 App 刷新。应用仍会在打开时检查。" }
+        }
     }
     func runScheduled() async {
         guard !backgroundBusy else { return }

@@ -100,6 +100,11 @@ private struct Attachment:Identifiable {
     let id = UUID()
     let bytes:Data, width:Int, height:Int
     let preview:UIImage
+    static func sticker(_ item:SavedSticker) throws -> Attachment {
+        let data = try Data(contentsOf:item.url)
+        guard let ui = UIImage(data:data), let image = ui.cgImage else { throw Failure("无法读取收藏表情") }
+        return Attachment(bytes:data,width:image.width,height:image.height,preview:ui)
+    }
     static func decode(_ item:PhotosPickerItem, maximum:Int = 2560) async throws -> Attachment {
         guard let data = try await item.loadTransferable(type:Data.self),
               let src = CGImageSourceCreateWithData(data as CFData,nil) else { throw Failure("无法读取所选图片") }
@@ -108,7 +113,7 @@ private struct Attachment:Identifiable {
         guard let image = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary) else { throw Failure("无法解码所选图片") }
         let ui = UIImage(cgImage:image)
         guard let jpeg = ui.jpegData(compressionQuality:0.89) else { throw Failure("无法转换图片") }
-        return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:ui)
+        return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:ui.preparingThumbnail(of:CGSize(width:240,height:240)) ?? ui)
     }
 }
 
@@ -125,6 +130,7 @@ struct Composer:View {
     @State private var problem = ""
     @State private var progress = ""
     @State private var emojis = false
+    @State private var selection:TextSelection?
     init(initial:Draft) { _draft = State(initialValue:initial) }
     var body:some View {
         NavigationStack {
@@ -134,7 +140,7 @@ struct Composer:View {
                         TextField("标题（可选）",text:$draft.title)
                         Toggle("在个人主页隐藏",isOn:$draft.hidden)
                     }
-                    TextEditor(text:$draft.text).frame(minHeight:180)
+                    TextEditor(text:$draft.text,selection:$selection).frame(minHeight:180)
                         .overlay(alignment:.topLeading) {
                             if draft.text.isEmpty { Text("写下想说的话…").foregroundStyle(.tertiary).padding(.vertical,8).padding(.horizontal,5).allowsHitTesting(false) }
                         }
@@ -147,11 +153,11 @@ struct Composer:View {
                         Text("\(draft.text.count) 字").font(.caption).foregroundStyle(.secondary)
                     }
                     if emojis {
-                        LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:5)) {
-                            ForEach(["滑稽","哈哈","大笑","惊哭","真棒","疑问","捂嘴笑","乖","开心","泪"],id:\.self) { name in
-                                Button(name) { draft.text += "#(\(name))" }.font(.caption).buttonStyle(.bordered)
-                            }
-                        }
+                        EmoticonPanel(addCode:insert,addSticker:{ item in
+                            guard attachments.count < 9, !decoding else { problem = "最多添加 9 张图片，请等待全部图片处理完毕。"; return }
+                            do { attachments.append(try Attachment.sticker(item)) }
+                            catch { problem = error.localizedDescription }
+                        })
                     }
                     if !attachments.isEmpty {
                         ScrollView(.horizontal) {
@@ -192,11 +198,19 @@ struct Composer:View {
             defer { decoding = false; picks = [] }
             do {
                 for item in picks.prefix(max(0,9-attachments.count)) {
-                    attachments.append(try await Attachment.decode(item))
+                    attachments.append(try await Attachment.decode(item,maximum:store.prefs.original ? 4096 : 2560))
                 }
             } catch { problem = error.localizedDescription }
         }
         .onDisappear { if !sent && store.prefs.rememberDrafts { store.saveDraft(draft) } }
+    }
+    func insert(_ text:String) {
+        if let selection, case let .selection(range) = selection.indices {
+            let offset = draft.text.distance(from:draft.text.startIndex,to:range.lowerBound)
+            draft.text.replaceSubrange(range,with:text)
+            let cursor = draft.text.index(draft.text.startIndex,offsetBy:min(draft.text.count,offset+text.count))
+            self.selection = TextSelection(insertionPoint:cursor)
+        } else { draft.text += text }
     }
     func send() {
         guard !working && store.canWrite && draft.uid == store.selected else { return }

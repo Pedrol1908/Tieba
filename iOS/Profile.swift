@@ -78,7 +78,12 @@ struct ProfileView:View {
                         Button(blocked ? "取消本地屏蔽" : "本地屏蔽",systemImage:"eye.slash") {
                             store.prefs.blacklist.members[uid] = blocked ? nil : member.display
                         }
-                        if store.canWrite { Button("加入账号黑名单",role:.destructive) { confirmBlock = true } }
+                        if store.account != nil {
+                            NavigationLink("管理账号互动权限") { InteractionSettings(user:member) }
+                        }
+                        if store.canWrite {
+                            Button("加入账号黑名单",role:.destructive) { confirmBlock = true }.disabled(busy)
+                        }
                     }
                 } else if store.canWrite { row("编辑资料","square.and.pencil",.edit) }
             } else if problem.isEmpty { ProgressView().frame(maxWidth:.infinity) }
@@ -93,10 +98,12 @@ struct ProfileView:View {
         .task(id:store.revision) { await load() }.refreshable { await load() }
         .confirmationDialog("将阻止该用户关注、互动和私信。",isPresented:$confirmBlock,titleVisibility:.visible) {
             Button("加入黑名单",role:.destructive) {
-                if let person {
+                if let person, !busy {
+                    busy = true
                     Task {
+                        defer { busy = false }
                         do {
-                            try await store.client.block(person,value:true)
+                            try await store.client.restrict(person.id,to:.all)
                             store.prefs.blacklist.members[uid] = person.display
                             store.alert = "已加入黑名单"
                         } catch { store.alert = error.localizedDescription }
@@ -108,6 +115,63 @@ struct ProfileView:View {
     func load() async {
         do { problem = ""; person = try await store.client.person(uid) }
         catch { if !Task.isCancelled { problem = error.localizedDescription } }
+    }
+}
+
+private struct InteractionSettings:View {
+    let user:Member
+    @EnvironmentObject var store:Store
+    @State private var original:InteractionLimits?
+    @State private var edited = InteractionLimits()
+    @State private var issue = ""
+    @State private var busy = false
+    @State private var confirm = false
+    @State private var saved = false
+    var body:some View {
+        Form {
+            Section { MemberRow(user:user) }
+            if let original {
+                Section {
+                    Toggle("禁止关注我",isOn:$edited.follow)
+                    Toggle("禁止与我互动",isOn:$edited.interact)
+                    Toggle("禁止给我发私信",isOn:$edited.chat)
+                    Button("解除全部限制") { edited = InteractionLimits() }
+                } footer: {
+                    Text("这里更改当前百度账号的权限。本地屏蔽可在用户主页单独取消。")
+                }.disabled(!store.canWrite || busy)
+                if !store.canWrite { Text("安全模式下只能查看权限。").foregroundStyle(.secondary) }
+                Button("保存更改") { confirm = true }.disabled(busy || !store.canWrite || edited == original)
+                if saved && edited == original { Label("已保存",systemImage:"checkmark.circle").foregroundStyle(.green) }
+            }
+            if busy { ProgressView() }
+            if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+            Button("重新读取权限") { Task { await load() } }.disabled(busy)
+        }.navigationTitle("账号互动权限")
+        .task(id:store.selected) { await load() }
+        .confirmationDialog("确认更新对 \(user.display) 的互动限制？",isPresented:$confirm,titleVisibility:.visible) {
+            Button("确认保存") {
+                guard store.canWrite, !busy, original != nil else { return }
+                busy = true; saved = false; issue = ""
+                let value = edited, client = store.client
+                Task {
+                    defer { busy = false }
+                    do {
+                        try await client.restrict(user.id,to:value)
+                        original = value; saved = true
+                    } catch { issue = error.localizedDescription + " 请重新读取权限后再试。" }
+                }
+            }
+        }
+    }
+    func load() async {
+        guard !busy else { return }
+        busy = true; saved = false; issue = ""; original = nil
+        defer { busy = false }
+        do {
+            let response = try await store.client.limits(user.id)
+            try Task.checkCancellation()
+            edited = response; original = response
+        } catch { if !Task.isCancelled { issue = error.localizedDescription } }
     }
 }
 

@@ -17,7 +17,7 @@ vtool -show-build "$app/Tieba"
 test "$(plutil -extract DTSDKName raw "$app/Info.plist")" = "iphoneos$sdk"
 test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = "iphoneos"
 test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = "27.0"
-for f in Schema.json Assets.car PrivacyInfo.xcprivacy LICENSE Tieba; do test -s "$app/$f"; done
+for f in Schema.json Emotes.json Assets.car PrivacyInfo.xcprivacy LICENSE Tieba; do test -s "$app/$f"; done
 (cd "$stage" && zip -qr Tieba-unsigned.ipa Payload)
 cp "$stage/Tieba-unsigned.ipa" build/
 (cd build && unzip -tq Tieba-unsigned.ipa && shasum -a 256 Tieba-unsigned.ipa | tee SHA256SUMS)
