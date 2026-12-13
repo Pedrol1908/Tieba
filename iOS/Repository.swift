@@ -1,5 +1,33 @@
 import Foundation
 
+enum SearchResults {
+    static func matches(_ data:Node, listKey:String) -> [Node] {
+        let exact = data["exactMatch"].dict.isEmpty ? data["exact_match"] : data["exactMatch"]
+        var rows = exact.dict.isEmpty ? [] : [exact]
+        for key in ["fuzzyMatch","fuzzy_match",listKey] {
+            let group = data[key]
+            if !group.list.isEmpty { rows += group.list; break }
+            if !group.dict.isEmpty {
+                let keys = group.dict.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                rows += keys.map { group[$0] }.filter { !$0.dict.isEmpty }
+                break
+            }
+        }
+        return rows
+    }
+    static func parameters(_ word:String, forum:String, page:Int, order:Int, only:Bool) -> [String:String] {
+        var fields = ["word":word,"pn":String(page),"tt":only ? "1":"2","rn":"30"]
+        if forum.isEmpty {
+            fields["st"] = order == 1 ? "5" : String(order)
+            fields["ct"] = "1"; fields["is_use_zonghe"] = "1"; fields["cv"] = "99.9.101"
+        } else {
+            fields["st"] = order == 1 ? "1" : "2"
+            fields["ct"] = "2"; fields["fname"] = forum; fields["cv"] = "12.52.1.0"
+        }
+        return fields
+    }
+}
+
 enum Feed: Hashable {
     case recommended, hot(String), following
     case forum(String, Int, Int), tab(String, String, String, Int, Int, Int)
@@ -137,15 +165,14 @@ extension Client {
             let params = ["word":word,"kw":forum,"pn":String(pn),"rn":"30","only_thread":only ? "1":"0","sm":String(order)]
             let data: Node
             do {
-                if forum.isEmpty {
-                    let root = try await web("/mo/q/search/thread",["word":word,"pn":String(pn),"st":String(order),
-                        "tt":only ? "1":"2","rn":"30","ct":"1","is_use_zonghe":"1","cv":"99.9.101"])
-                    data = root["data"]
-                } else { data = try await form("/c/s/searchpost",params) }
+                let query = SearchResults.parameters(word,forum:forum,page:pn,order:order,only:only)
+                let root = try await web("/mo/q/search/thread",query)
+                guard root["data"]["post_list"].present else { throw Failure("搜索未返回帖子列表") }
+                data = root["data"]
             } catch {
                 try Task.checkCancellation()
-                guard forum.isEmpty else { throw error }
                 data = try await form("/c/s/searchpost",params)
+                if forum.isEmpty { result.note = "网页搜索暂不可用，已切换到客户端搜索，排序和结果可能不同。" }
             }
             result.stories = data["post_list"].list.map { Story($0,forum:forum,reply:!only) }
             next.hasMore = data["has_more"].yes || data["page"]["has_more"].yes
@@ -227,10 +254,11 @@ extension Client {
     }
     func findUsers(_ word: String) async throws -> [Member] {
         let d = try await web("/mo/q/search/user",["word":word])["data"]
-        let key = d["exactMatch"].present ? "exactMatch" : "exact_match"
-        var users = d.rows("fuzzyMatch","fuzzy_match","user_list")
-        if d[key]["id"].present { users.insert(d[key],at:0) }
-        return users.map { Member($0) }.filter { $0.id.number > 0 }.unique()
+        return SearchResults.matches(d,listKey:"user_list").map { Member($0) }.filter { $0.id.number > 0 }.unique()
+    }
+    func findForums(_ word:String) async throws -> [Bar] {
+        let d = try await web("/mo/q/search/forum",["word":word])["data"]
+        return SearchResults.matches(d,listKey:"forum_list").map { Bar($0) }.filter { !$0.name.isEmpty }.unique()
     }
     func contacts(_ id: String, fans: Bool, page: Int) async throws -> ([Member],Bool,String) {
         let d = try await form(fans ? "/c/u/fans/page" : "/c/u/follow/followList",["uid":id,"pn":String(page)])

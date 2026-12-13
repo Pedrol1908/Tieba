@@ -134,6 +134,7 @@ struct FeedView: View {
     var onBatch:((Batch)->Void)?
     @EnvironmentObject var store:Store
     @State private var rows:[Story] = []
+    @State private var feedback:Story?
     @State private var cursor = Cursor()
     @State private var problem = ""
     @State private var loading = false
@@ -182,7 +183,9 @@ struct FeedView: View {
                 if !stories.isEmpty {
                     let dual = store.prefs.twoColumns
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10,alignment:.top),count:dual ? 2 : 1),spacing:10) {
-                        ForEach(stories) { story in StoryCard(story:story,dual:dual,bookmark:feed == .bookmarks) }
+                        ForEach(stories) { story in
+                            StoryCard(story:story,dual:dual,bookmark:feed == .bookmarks,onFeedback:{ feedback = story })
+                        }
                     }.padding(.horizontal,dual ? 10 : 12)
                 }
                 if loading {
@@ -203,6 +206,9 @@ struct FeedView: View {
         }
         .background(Color(.systemGroupedBackground))
         .refreshable { await fetch(true) }
+        .sheet(item:$feedback) { story in
+            FeedbackView(story:story) { rows.removeAll { $0.id == story.id } }
+        }
         .task(id:store.revision) { if rows.isEmpty || store.revision > 0 { await fetch(true) } }
     }
     @ViewBuilder var hotHeader: some View {
@@ -257,10 +263,54 @@ struct FeedView: View {
     }
 }
 
+private struct FeedbackView:View {
+    let story:Story
+    let done:()->Void
+    @EnvironmentObject var store:Store
+    @Environment(\.dismiss) var dismiss
+    @State private var selected = Set<Int>()
+    @State private var start = Int(Date().timeIntervalSince1970 * 1000)
+    @State private var busy = false
+    @State private var issue = ""
+    var body:some View {
+        NavigationStack {
+            List {
+                Section { Text(story.title).lineLimit(2) }
+                Section("选择原因，可多选") {
+                    ForEach(story.reasons) { reason in
+                        Button {
+                            if !selected.insert(reason.id).inserted { selected.remove(reason.id) }
+                        } label: {
+                            Label(reason.name,systemImage:selected.contains(reason.id) ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                }
+                if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.red) }
+            }.disabled(busy)
+            .navigationTitle("不感兴趣").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("提交") {
+                        guard !busy && store.canWrite else { return }
+                        busy = true
+                        Task {
+                            defer { busy = false }
+                            do { try await store.client.submitFeedback(story,selected:selected,time:start); done(); dismiss() }
+                            catch { issue = error.localizedDescription }
+                        }
+                    }.disabled(busy || selected.isEmpty || !store.canWrite)
+                }
+            }
+        }.interactiveDismissDisabled(busy)
+    }
+}
+
 struct StoryCard: View {
     let story:Story
     var dual = false
     var bookmark = false
+    var onFeedback:()->Void = {}
     @EnvironmentObject private var store:Store
     var body: some View {
         VStack(alignment:.leading,spacing:store.prefs.compact ? 5 : 10) {
@@ -276,6 +326,10 @@ struct StoryCard: View {
                 }.buttonStyle(.plain).disabled(story.author.id.number == 0)
                 Spacer(minLength:2)
                 if !dual { barLink }
+                if !story.reasons.isEmpty && store.canWrite {
+                    Button("不感兴趣",systemImage:"xmark") { onFeedback() }
+                        .labelStyle(.iconOnly).font(.footnote).foregroundStyle(.secondary).padding(6)
+                }
             }
             if dual { barLink }
             Button { openStory() } label: {

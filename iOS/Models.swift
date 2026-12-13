@@ -192,7 +192,18 @@ struct Segment: Hashable {
     }
 }
 
+struct DislikeReason:Identifiable,Hashable {
+    let id:Int, name:String, extra:String
+    init?(_ row:Node) {
+        id = row["dislikeId"].int
+        name = row["dislikeReason"].value.clean
+        extra = row["extra"].value
+        guard id > 0, !name.isEmpty else { return nil }
+    }
+}
+
 struct Story: Identifiable {
+    var reasons:[DislikeReason] = []
     var tid = "", pid = "", fid = "", bar = "", title = "", detail = "", video = "", cover = ""
     var author = Member(), pictures: [String] = []
     var replies = 0, likes = 0, views = 0, time = 0
@@ -208,6 +219,10 @@ struct Story: Identifiable {
         tid = n.text("thread_id","threadId","tid","id").or(main["tid"].value)
         pid = n.text("cid","post_id","pid","postId","mark_pid","firstPostId","min_pid")
         if pid == "0" { pid = n.text("post_id","pid","postId","firstPostId") }
+        if reply && n["cid"].int > 0 {
+            let parent = n.text("post_id","pid","postId")
+            if parent.number > 0 && parent != pid { parentID = parent; subID = pid }
+        }
         fid = n.text("forumId","forum_id").or(n["forumInfo"]["id"].value)
         bar = n.text("forumName","forum_name","fname").or(n["forumInfo"].text("name","forum_name")).or(n["forum_info"].text("forum_name","name")).or(forum)
         title = n.text("title").or(main["title"].value).plain.clean
@@ -277,10 +292,15 @@ struct Story: Identifiable {
     }
     static func from(_ data: Node, forum: String = "") -> [Story] {
         let users = Member.index(data)
+        var feedback:[String:[DislikeReason]] = [:]
+        for item in data["thread_personalized"].list {
+            feedback[item["tid"].value] = item["dislikeResource"].list.compactMap(DislikeReason.init).unique()
+        }
         return data.rows("thread_list","threadInfo","post_list","general_list").compactMap { n in
             let row = n["thread"].present ? n["thread"] : n
             guard !row["ala_info"].present, !row["ad_info"].present, !row["is_ad"].yes else { return nil }
-            let s = Story(row, users:users, forum:forum)
+            var s = Story(row, users:users, forum:forum)
+            s.reasons = feedback[s.tid] ?? []
             return s.tid.number > 0 ? s : nil
         }
     }
@@ -290,13 +310,19 @@ struct Comment: Identifiable {
     let id: String, floor, time, count, likes: Int
     let author: Member, body: [Segment], children: [Comment], video: String
     let liked: Bool
+    func canRemove(in story:Story,viewer:String,nested:Bool) -> Bool {
+        guard viewer.number > 0, id.number > 0, nested || floor != 1 else { return false }
+        return author.id == viewer || story.author.id == viewer
+    }
     var text: String { body.map(\.text).joined() }
     init(_ n: Node, _ users: [String:Member] = [:]) {
         id = n.text("id","post_id","pid")
         floor = n["floor"].int
         time = n["time"].int
         count = n["sub_post_number"].int
-        author = users[n["author_id"].value] ?? Member(n["author"])
+        var person = users[n["author_id"].value] ?? Member(n["author"])
+        if person.id.isEmpty { person.id = n["author_id"].value }
+        author = person
         body = n["content"].list.map(Segment.init)
         likes = n["agree"]["agreeNum"].int
         liked = n["agree"]["hasAgree"].yes

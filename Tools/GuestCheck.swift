@@ -3,13 +3,19 @@ import Foundation
 @main enum GuestCheck {
     static func main() async throws {
         let guest = Client(account:nil,safe:true,useMirror:false,cuid:UUID().uuidString.replacingOccurrences(of:"-",with:"")+"|0")
+        var passes = 0
         func check(_ name:String, _ run:() async throws -> Int) async {
             do {
                 let count = try await run()
+                if count > 0 { passes += 1 }
                 print(count > 0 ? "GUEST PASS" : "GUEST EMPTY", name, count)
             } catch { print("GUEST UNAVAILABLE",name,error.localizedDescription) }
         }
-        await check("Personalized") { try await guest.load(.recommended,cursor:Cursor()).stories.count }
+        await check("Personalized") {
+            let rows = try await guest.load(.recommended,cursor:Cursor()).stories
+            print("FEEDBACK reasons",rows.flatMap(\.reasons).count)
+            return rows.count
+        }
         await check("TopicList") { try await guest.topics().count }
         await check("SearchSug") { try await guest.suggest("苹果").count }
         await check("FrsPage + ThreadList + PbPage") {
@@ -22,9 +28,35 @@ import Foundation
             let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
             if let post = thread.comments.first(where: { $0.count > 0 }) {
-                await check("PbFloor") { try await guest.subcomments(thread.story,post:post.id,sub:"",page:1).children.count }
+                await check("PbFloor") {
+                    let floor = try await guest.subcomments(thread.story,post:post.id,sub:"",page:1)
+                    if let child = floor.children.last {
+                        await check("anchored PbFloor") {
+                            let anchored = try await guest.subcomments(thread.story,post:post.id,sub:child.id,page:1)
+                            return anchored.children.filter { $0.id == child.id }.count
+                        }
+                    }
+                    return floor.children.count
+                }
+            }
+            if !thread.story.author.id.isEmpty {
+                await check("Profile") {
+                    let member = try await guest.person(thread.story.author.id)
+                    return member.id == thread.story.author.id ? 1 : 0
+                }
+            }
+            if let bar = first.forum {
+                for call in ["GetForumDetail","ForumRuleDetail","GetBawuInfo","GetLevelInfo","GetMemberInfo"] {
+                    await check(call) { try await guest.rpc(call,["forum_id":bar.id]).dict.count }
+                }
             }
             return min(first.stories.count,next.stories.count,thread.comments.count)
         }
+        await check("HotThreadList") { try await guest.load(.hot("1"),cursor:Cursor()).stories.count }
+        await check("Search in forum") { try await guest.load(.search("手机","苹果",1,false),cursor:Cursor()).stories.count }
+        await check("Search forums") { try await guest.findForums("苹果").count }
+        await check("Search users") { try await guest.findUsers("百度").count }
+        print("GUEST successful checks",passes)
+        if passes == 0 { throw Failure("网络检查全部失败") }
     }
 }

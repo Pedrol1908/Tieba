@@ -3,13 +3,15 @@ import SwiftUI
 struct SearchView:View {
     let forum:String
     let initial:String
+    var initialKind = 0
     @EnvironmentObject var store:Store
     @State private var term = ""
     @State private var submitted = ""
     @State private var kind = 0
-    @State private var order = 2
+    @State private var order = 1
     @State private var only = true
     @State private var bars = [Bar]()
+    @State private var foundBars = [Bar]()
     @State private var people = [Member]()
     @State private var topics = [HotTopic]()
     @State private var issue = ""
@@ -34,7 +36,7 @@ struct SearchView:View {
                 if kind == 0 {
                     HStack {
                         Picker("排序",selection:$order) {
-                            Text("相关").tag(2); Text("最新").tag(1); Text("最早").tag(0)
+                            Text("相关").tag(2); Text("最新").tag(1); if forum.isEmpty { Text("最早").tag(0) }
                         }
                         Spacer()
                         Toggle("只看主题",isOn:$only).fixedSize().font(.subheadline)
@@ -45,7 +47,7 @@ struct SearchView:View {
             } else { suggestions }
         }
         .navigationTitle(forum.isEmpty ? "搜索" : "吧内搜索").navigationBarTitleDisplayMode(.inline)
-        .onAppear { if term.isEmpty { term = initial; submitted = initial; focus = initial.isEmpty } }
+        .onAppear { if term.isEmpty { term = initial; submitted = initial; kind = initialKind; focus = initial.isEmpty } }
         .onChange(of:term) { _,v in if v.clean != submitted { submitted = "" } }
         .task(id:term) {
             guard forum.isEmpty else { return }
@@ -100,7 +102,7 @@ struct SearchView:View {
         List {
             if kind == 1 {
                 NavigationLink(value:Route.bar(submitted.withoutBar)) { Label("直达 \(submitted.barLabel)",systemImage:"number") }
-                ForEach(bars) { b in NavigationLink(value:Route.bar(b.name)) { BarRow(bar:b) } }
+                ForEach((foundBars + bars).unique()) { b in NavigationLink(value:Route.bar(b.name)) { BarRow(bar:b) } }
             } else {
                 if let id = submitted.tiebaID { NavigationLink(value:Route.profile(id)) { Text("查找 UID \(id)") } }
                 ForEach(people) { person in NavigationLink(value:Route.profile(person.id)) { MemberRow(user:person) } }
@@ -111,12 +113,12 @@ struct SearchView:View {
         }.listStyle(.plain)
     }
     func searchMatches() async {
-        issue = ""; people = []; loading = true
+        issue = ""; people = []; foundBars = []; loading = true
         defer { if !Task.isCancelled { loading = false } }
         do {
             if kind == 1 {
-                let matches = try await store.client.suggest(submitted)
-                try Task.checkCancellation(); bars = matches
+                let matches = try await store.client.findForums(submitted)
+                try Task.checkCancellation(); foundBars = matches
             } else {
                 let users = try await store.client.findUsers(submitted)
                 try Task.checkCancellation(); people = users
@@ -157,7 +159,7 @@ struct LookupView:View {
                 Button(action:lookup) { Label("查询资料",systemImage:"magnifyingglass").font(.headline).frame(maxWidth:.infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large).disabled(input.clean.isEmpty)
                 if !failure.isEmpty { Text(failure).foregroundStyle(.red).font(.footnote) }
-                Button("用昵称搜索") { store.path.append(.search("",input.clean)) }
+                Button("用昵称搜索") { store.path.append(.nickname(input.clean)) }
             }.frame(maxWidth:520).padding(24).frame(maxWidth:.infinity)
         }.background(Color(.systemGroupedBackground))
     }

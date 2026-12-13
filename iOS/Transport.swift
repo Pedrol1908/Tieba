@@ -219,7 +219,10 @@ struct Client {
         var req = try basic("tieba.baidu.com",path + "?" + Self.query(params),version:"12.35.1.0",timeout:10)
         req.httpMethod = "GET"
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 tieba/12.35.1.0",forHTTPHeaderField:"User-Agent")
-        req.setValue("https://tieba.baidu.com/",forHTTPHeaderField:"Referer")
+        let referer = path.hasPrefix("/mo/q/search/") ?
+            "https://tieba.baidu.com/mo/q/hybrid/search?keyword=\((params["word"] ?? "").encoded)&_webview_time=\(now)" :
+            "https://tieba.baidu.com/"
+        req.setValue(referer,forHTTPHeaderField:"Referer")
         req.setValue("application/json, text/plain, */*",forHTTPHeaderField:"Accept")
         req.setValue(account?.cookie,forHTTPHeaderField:"Cookie")
         return try Self.checkedJSON(await Self.fetch(req))
@@ -304,17 +307,37 @@ extension Client {
             _ = try await form("/c/c/post/addstore",["data":String(decoding:json,as:UTF8.self)])
         }
     }
-    func remove(_ story:Story, post:String?, nested:Bool = false, asManager:Bool = false) async throws {
+    static func feedback(_ story:Story, selected:Set<Int>, time:Int) throws -> [String:String] {
+        let chosen = story.reasons.filter { selected.contains($0.id) }
+        guard !chosen.isEmpty, chosen.count == selected.count, story.tid.number > 0 else { throw Failure("请选择反馈原因") }
+        let value:Object = ["tid":story.tid,"fid":story.fid,"click_time":time,
+            "dislike_ids":chosen.map { String($0.id) }.joined(separator:","),
+            "extra":chosen.map(\.extra).joined(separator:",")]
+        let bytes = try JSONSerialization.data(withJSONObject:[value])
+        return ["dislike":String(decoding:bytes,as:UTF8.self),"dislike_from":"homepage"]
+    }
+    func submitFeedback(_ story:Story,selected:Set<Int>,time:Int) async throws {
+        _ = try await form("/c/c/excellent/submitDislike",Self.feedback(story,selected:selected,time:time))
+    }
+    func remove(_ story:Story, post:Comment?, nested:Bool = false) async throws {
+        guard let viewer = account?.id, viewer.number > 0, story.fid.number > 0, story.tid.number > 0 else {
+            throw Failure("请确认当前账号与帖子")
+        }
         var fields = ["fid":story.fid,"word":story.bar,"z":story.tid,"src":"1","is_vipdel":"0"]
         let path:String
         if let post {
             path = "/c/c/bawu/delpost"
-            fields["pid"] = post
+            guard post.canRemove(in:story,viewer:viewer,nested:nested) else { throw Failure("没有删除该回复的权限") }
+            let own = post.author.id == viewer
+            fields["pid"] = post.id
             fields["isfloor"] = nested ? "1":"0"
-            fields["delete_my_post"] = asManager ? "0":"1"
+            fields["src"] = nested ? "3":"1"
+            fields["is_vipdel"] = own ? "0":"1"
+            fields["delete_my_post"] = own ? "1":"0"
         } else {
             path = "/c/c/bawu/delthread"
-            fields["delete_my_thread"] = asManager ? "0":"1"
+            guard story.author.id == viewer else { throw Failure("只能删除自己的主题") }
+            fields["delete_my_thread"] = "1"
             fields["is_frs_mask"] = "0"
         }
         _ = try await form(path,fields)

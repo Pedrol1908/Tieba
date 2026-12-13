@@ -66,10 +66,10 @@ struct CommentView: View {
         }
         .padding(16).background(highlight ? store.prefs.accent.opacity(0.09) : Color.clear)
         .alert(errorText,isPresented:Binding(get:{ !errorText.isEmpty },set:{ if !$0 { errorText = "" } })) { Button("好",role:.cancel) {} }
-        .confirmationDialog("确定删除这条回复？此操作不可撤销。",isPresented:$deleting,titleVisibility:.visible) {
+        .confirmationDialog(store.selected == post.author.id ? "确定删除这条回复？此操作不可撤销。" : "以楼主身份删除他人的回复？此操作不可撤销。",isPresented:$deleting,titleVisibility:.visible) {
             Button("删除回复",role:.destructive) {
                 Task {
-                    do { try await store.client.remove(story,post:post.id,nested:!parent.isEmpty); refresh() }
+                    do { try await store.client.remove(story,post:post,nested:!parent.isEmpty); refresh() }
                     catch { errorText = error.localizedDescription }
                 }
             }
@@ -102,7 +102,7 @@ struct CommentView: View {
                         catch { errorText = error.localizedDescription }
                     }
                 }
-                if post.author.id == store.selected && post.floor != 1 {
+                if post.canRemove(in:story,viewer:store.selected,nested:!parent.isEmpty) {
                     Button("删除回复",systemImage:"trash",role:.destructive) { deleting = true }
                 }
             }

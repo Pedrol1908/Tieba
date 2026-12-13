@@ -12,9 +12,13 @@ struct ProfileCard:View {
                 } label:{ Avatar(portrait:member.portrait,size:70) }.buttonStyle(.plain)
                 VStack(alignment:.leading,spacing:6) {
                     Text(member.display).font(.title3.bold()).lineLimit(2)
-                    Button {
-                        UIPasteboard.general.string = member.id
-                    } label: { Label("ID \(member.id)",systemImage:"doc.on.doc").font(.caption) }.buttonStyle(.borderless)
+                    Button { UIPasteboard.general.string = member.uid } label: {
+                        Label("贴吧 ID \(member.uid)",systemImage:"doc.on.doc").font(.caption)
+                    }.buttonStyle(.borderless)
+                    if member.uid != member.id {
+                        Button("用户 ID \(member.id)") { UIPasteboard.general.string = member.id }
+                            .font(.caption).buttonStyle(.borderless)
+                    }
                     HStack {
                         if !member.age.isEmpty { Text("吧龄 \(member.age) 年") }
                         if store.prefs.showIP && !member.ip.isEmpty { Text(member.ip) }
@@ -51,6 +55,7 @@ struct ProfileView:View {
     var body:some View {
         List {
             if let member = person {
+                let uid = member.id
                 Section { ProfileCard(member:member) }
                 if store.canWrite && uid != store.selected {
                     Button(member.followed ? "取消关注":"关注用户",systemImage:member.followed ? "person.badge.minus":"person.badge.plus") {
@@ -92,7 +97,7 @@ struct ProfileView:View {
         .navigationTitle(person?.display ?? "用户资料").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let person {
-                ShareLink(item:"贴吧用户 \(person.display) #\(uid)#")
+                ShareLink(item:"贴吧用户 \(person.display) #\(person.uid)#")
             }
         }
         .task(id:store.revision) { await load() }.refreshable { await load() }
@@ -104,7 +109,7 @@ struct ProfileView:View {
                         defer { busy = false }
                         do {
                             try await store.client.restrict(person.id,to:.all)
-                            store.prefs.blacklist.members[uid] = person.display
+                            store.prefs.blacklist.members[person.id] = person.display
                             store.alert = "已加入黑名单"
                         } catch { store.alert = error.localizedDescription }
                     }

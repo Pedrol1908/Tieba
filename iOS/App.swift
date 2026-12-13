@@ -5,7 +5,7 @@ import Security
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
-    case nested(String,String,String)
+    case nested(String,String,String), nickname(String)
     case forumDetails(Bar), edit, drafts, about
 }
 struct Preferences: Codable {
@@ -271,6 +271,7 @@ struct RootView: View {
         case .contacts(let uid,let fans): ContactsView(uid:uid,fans:fans)
         case .bars(let uid): BarList(uid:uid)
         case .search(let name,let query): SearchView(forum:name,initial:query)
+        case .nickname(let query): SearchView(forum:"",initial:query,initialKind:2)
         case .topics: TopicsView()
         case .list(let feed,let title): FeedView(feed:feed).navigationTitle(title)
         case .settings: SettingsView()
