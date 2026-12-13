@@ -2,7 +2,7 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from collections import Counter
-import base64, json, re
+import base64, json, re, struct
 
 root = Path(__file__).resolve().parents[1]
 android = root/'app/src/main'
@@ -53,6 +53,20 @@ for name, fields in data['messages'].items():
 app_version = re.search(r'(?m)^versionName=(\S+)',(root/'application.properties').read_text())[1]
 ios_version = re.search(r'(?m)^MARKETING_VERSION\s*=\s*(\S+)',(root/'Tieba.xcconfig').read_text())[1]
 assert app_version == ios_version, (app_version,ios_version)
+android_palette = (base/'ui/common/theme/compose/TonalPalette.kt').read_text(encoding='utf8')
+swift_palette = (ios/'ThemePalette.swift').read_text(encoding='utf8')
+stops = re.search(r'static let tones = \[([0-9, ]+)\]',swift_palette)[1].replace(' ','').split(',')
+swatches = {group + tone for group in ('neutral','neutralVariant','primary','secondary','tertiary') for tone in stops}
+assert swatches == set(re.findall(r'val (\w+): Color',android_palette))
+icons = re.search(r'(?m)^ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (.+)',(root/'Tieba.xcconfig').read_text())[1].split()
+assert set(icons) == {'Inverted','Themed','Classic'}
+for icon in ['AppIcon'] + icons:
+    for name,kind,size in [(icon,'appiconset',1024),(icon+'Preview','imageset',192)]:
+        folder = ios/'Assets.xcassets'/f'{name}.{kind}'
+        filename = json.loads((folder/'Contents.json').read_bytes())['images'][0]['filename']
+        png = (folder/filename).read_bytes()
+        assert png.startswith(b'\x89PNG\r\n\x1a\n') and struct.unpack_from('>IIBB',png,16) == (size,size,8,2), name
+print('Appearance:',len(swatches),'tone names,',len(icons),'alternate icons and previews')
 emotes = json.loads((ios/'Emotes.json').read_bytes())
 assert len({row['id'] for row in emotes}) == len(emotes)
 for row in emotes:

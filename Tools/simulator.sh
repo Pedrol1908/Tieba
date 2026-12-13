@@ -28,12 +28,13 @@ if [[ $1 == install ]]; then
   exit 0
 fi
 xcrun swiftc Tools/ScreenCheck.swift -o build/check-screen
-for screen in home forum thread nested lookup settings theme emotes search; do
+screens=(home forum thread nested lookup settings theme icons palette emotes search)
+for screen in "${screens[@]}"; do
   if [[ "$screen" == forum ]]; then xcrun simctl ui "$device" appearance dark; fi
   if [[ "$screen" == lookup ]]; then xcrun simctl ui "$device" appearance light; fi
   SIMCTL_CHILD_TIEBA_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$device" "$id" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN | tee -a build/launch.txt
   case "$screen" in
-    lookup|settings|theme|emotes) sleep 9 ;;
+    lookup|settings|theme|icons|palette|emotes) sleep 9 ;;
     nested|search) sleep 23 ;;
     *) sleep 15 ;;
   esac
@@ -49,4 +50,4 @@ for screen in home forum thread nested lookup settings theme emotes search; do
   pid=$(awk -F': ' '/io.github.pedrol1908.tieba/ {print $2}' build/launch.txt | tail -1)
   ps -p "$pid" -o pid=,comm= | tee -a build/process.txt
 done
-test "$(grep -c 'Tieba' build/process.txt)" -ge 9
+test "$(grep -c 'Tieba' build/process.txt)" -ge "${#screens[@]}"

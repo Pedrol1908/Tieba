@@ -15,6 +15,12 @@ with zipfile.ZipFile(ipa) as z:
     info = plistlib.loads(z.read(prefix+'Info.plist'))
     assert info['CFBundleIdentifier']=='io.github.pedrol1908.tieba'
     assert info['CFBundleExecutable']=='Tieba'
+    for key in ['CFBundleIcons','CFBundleIcons~ipad']:
+        icons = info[key]
+        assert icons['CFBundlePrimaryIcon']['CFBundleIconName']=='AppIcon'
+        alternates = icons.get('CFBundleAlternateIcons',{})
+        assert set(alternates) == {'Themed','Inverted','Classic'}, (key,alternates)
+    print('Verified primary and alternate icons on iPhone and iPad')
     version=re.search(r'(?m)^MARKETING_VERSION\s*=\s*([.0-9]+)',(root/'Tieba.xcconfig').read_text())[1]
     assert info['CFBundleShortVersionString']==version
     assert {'tieba-lite','tblite'} <= set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'])

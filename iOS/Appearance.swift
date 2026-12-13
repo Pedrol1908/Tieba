@@ -89,6 +89,7 @@ struct ThemeView:View {
                         } else { issue = "无法从图片取色" }
                     }
                 }
+                NavigationLink("查看主题色阶",value:Route.palette)
             }
             Section {
                 let pickerTitle = store.wallpaper == nil ? "选择背景图" : "更换背景图"
@@ -127,6 +128,101 @@ struct ThemeView:View {
                 store.wallpaper = UIImage(data:jpeg); options.usePicture.wrappedValue = true
             } catch { if !Task.isCancelled { issue = error.localizedDescription } }
         }
+    }
+}
+
+struct IconSettings:View {
+    @Environment(\.scenePhase) private var phase
+    @State private var current = UIApplication.shared.alternateIconName
+    @State private var updating = false
+    @State private var issue = ""
+    private enum Choice:String,CaseIterable {
+        case main = "AppIcon", themed = "Themed", inverted = "Inverted", classic = "Classic"
+        var name:String? { self == .main ? nil : rawValue }
+        var label:String {
+            switch self {
+            case .main: "默认"
+            case .themed: "主题"
+            case .inverted: "反色"
+            case .classic: "经典"
+            }
+        }
+    }
+    private func change(to choice:Choice) {
+        guard !updating, choice.name != current, UIApplication.shared.supportsAlternateIcons else { return }
+        issue = ""
+        updating = true
+        Task { @MainActor in
+            defer { updating = false; current = UIApplication.shared.alternateIconName }
+            do { try await UIApplication.shared.setAlternateIconName(choice.name) }
+            catch { issue = "更换失败，\(error.localizedDescription)" }
+        }
+    }
+    var body:some View {
+        List {
+            Section {
+                ForEach(Choice.allCases,id:\.self) { choice in
+                    Button {
+                        change(to:choice)
+                    } label: {
+                        HStack(spacing:16) {
+                            Image(choice.rawValue+"Preview").resizable().scaledToFit().frame(width:56,height:56)
+                                .clipShape(.rect(cornerRadius:13))
+                                .overlay { RoundedRectangle(cornerRadius:13).stroke(.secondary.opacity(0.18)) }
+                            Text(choice.label).foregroundStyle(.primary)
+                            Spacer()
+                            if choice.name == current { Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint) }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .disabled(updating || !UIApplication.shared.supportsAlternateIcons)
+                    .accessibilityAddTraits(choice.name == current ? .isSelected : [])
+                }
+            } footer: {
+                if !UIApplication.shared.supportsAlternateIcons {
+                    Text("当前系统不支持更换图标。")
+                } else {
+                    Text("轻点图标即可更换。主屏幕的外观设置会影响图标的实际显示效果。")
+                }
+            }
+            if updating { ProgressView("正在更换") }
+            if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+        }.navigationTitle("应用图标")
+        .onChange(of:phase) { _,phase in
+            if phase == .active { current = UIApplication.shared.alternateIconName }
+        }
+    }
+}
+
+struct PaletteView:View {
+    @EnvironmentObject private var store:Store
+    @Environment(\.self) private var environment
+    private var palette:ThemePalette {
+        let seed = store.prefs.accent.resolve(in:environment)
+        return ThemePalette(red:Double(seed.red),green:Double(seed.green),blue:Double(seed.blue))
+    }
+    var body:some View {
+        let colors = palette
+        List {
+            Text("根据当前主题色生成。轻点色值可复制。").font(.footnote).foregroundStyle(.secondary)
+            ForEach(ThemePalette.Group.allCases,id:\.self) { group in
+                Section(group.label) {
+                    ForEach(ThemePalette.tones,id:\.self) { tone in
+                        let sample = colors.swatch(group,tone)
+                        HStack {
+                            RoundedRectangle(cornerRadius:8)
+                                .fill(Color(red:sample.red,green:sample.green,blue:sample.blue))
+                                .frame(width:40,height:32)
+                                .overlay { RoundedRectangle(cornerRadius:8).stroke(.secondary.opacity(0.18)) }
+                            Text(group.rawValue + String(tone)).font(.callout).minimumScaleFactor(0.8)
+                            Spacer()
+                            Button(sample.hex) { UIPasteboard.general.string = sample.hex }
+                                .font(.footnote.monospaced()).buttonStyle(.borderless)
+                                .accessibilityHint("复制色值")
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("主题色阶")
     }
 }
 

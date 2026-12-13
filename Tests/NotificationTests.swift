@@ -1,6 +1,7 @@
 import Foundation
 
 func testUpdates(_ wire:Wire) throws {
+    testThemePalette()
     let account = Account(id:"1",bduss:"fake",stoken:"test-token")
     let client = Client(account:account,safe:true,useMirror:false,cuid:"TEST|0")
     var cursor = Cursor()
@@ -62,6 +63,10 @@ func testUpdates(_ wire:Wire) throws {
     precondition(smile.text == "#(滑稽)" && smile.emote == "image_emoticon25")
     precondition(Emote.key("image_emoticon") == "image_emoticon1" && Emote.key("image_emoticon/../") == "")
     precondition(Emote.catalog.count == 104 && Emote.byID[smile.emote]?.data?.count ?? 0 > 0)
+    let remote = Emote.byID["image_emoticon77"]!
+    precondition(remote.sources.count == 2 && remote.sources.allSatisfy { $0.scheme == "https" && $0.lastPathComponent == remote.id + ".png" })
+    precondition(Emote(id:"../test",name:"",data:nil).sources.isEmpty)
+    precondition(Emote.validLabel("滑稽") && !Emote.validLabel("a\rtest") && !Emote.validLabel("a,b"))
     precondition(Segment(Node(["type":20,"memeInfo":["picUrl":"https://example.org/a.gif"]])).image.hasSuffix(".gif"))
     print("PASS: sticker codes, upstream resources and meme images")
     print("PASS: 1.9.1 notices, cursor overflow and repeats, floor navigation, reactions, upload variants, poll states and navigation")

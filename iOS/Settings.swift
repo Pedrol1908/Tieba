@@ -31,6 +31,7 @@ struct SettingsView:View {
                 }
                 .disabled(store.prefs.theme?.enabled == true)
                 row("颜色与背景","paintpalette",.theme)
+                row("应用图标","app.dashed",.icons)
                 Toggle("顶栏着色",isOn:$store.prefs.tintedBar)
                 Toggle("双列列表",isOn:$store.prefs.twoColumns)
                 Toggle("紧凑模式",isOn:$store.prefs.compact)

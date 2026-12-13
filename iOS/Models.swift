@@ -215,9 +215,15 @@ struct Emote: Decodable,Identifiable {
               (1...9999).contains(n) else { return "" }
         return "image_emoticon\(n)"
     }
-    var url:URL? {
+    var sources:[URL] {
         let key = Self.key(id)
-        return key.isEmpty ? nil : URL(string:"https://static.tieba.baidu.com/tb/editor/images/client/\(key).png")
+        guard !key.isEmpty else { return [] }
+        return ["tb2.bdstatic.com","tb1.bdstatic.com"].compactMap {
+            URL(string:"https://\($0)/tb/editor/images/client/\(key).png")
+        }
+    }
+    static func validLabel(_ value:String) -> Bool {
+        !value.isEmpty && value.count <= 20 && !value.contains(where:{ "(),".contains($0) || $0.isNewline })
     }
     var code:String { "#(\(name))" }
 }

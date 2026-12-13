@@ -61,6 +61,23 @@ import Foundation
         await check("Search in forum") { try await guest.load(.search("手机","苹果",1,false),cursor:Cursor()).stories.count }
         await check("Search forums") { try await guest.findForums("苹果").count }
         await check("Search users") { try await guest.findUsers("百度").count }
+        await check("Remote emoticons") {
+            let rows = Emote.catalog.filter { $0.data == nil && !$0.name.isEmpty }
+            var found = 0
+            for item in rows {
+                for url in item.sources {
+                    var request = URLRequest(url:url,timeoutInterval:8)
+                    request.httpShouldHandleCookies = false
+                    if let (data,_) = try? await URLSession.shared.data(for:request),
+                       data.starts(with:[137,80,78,71,13,10,26,10]) {
+                        found += 1
+                        break
+                    }
+                }
+            }
+            print("EMOTES available",found,"expected",rows.count)
+            return found == rows.count ? found : 0
+        }
         print("GUEST successful checks",passes)
         if passes == 0 { throw Failure("网络检查全部失败") }
     }

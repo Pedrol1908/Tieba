@@ -5,7 +5,7 @@ import Security
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
-    case nested(String,String,String), nickname(String), inbox(Int), theme
+    case nested(String,String,String), nickname(String), inbox(Int), theme, palette, icons
     case forumDetails(Bar), edit, drafts, about
 }
 struct Preferences: Codable {
@@ -280,6 +280,8 @@ struct RootView: View {
                     store.path = [.nested(first.tid,post.id,child.id)]
                 }
             case "theme": store.path = [.theme]
+            case "palette": store.path = [.palette]
+            case "icons": store.path = [.icons]
             case "emotes": store.draft = Draft(bar:"苹果",tid:"1")
             case "search": store.path = [.search("苹果","手机")]
             case "lookup": store.tab = .lookup
@@ -313,6 +315,8 @@ struct RootView: View {
         case .nickname(let query): SearchView(forum:"",initial:query,initialKind:2)
         case .inbox(let tab): MessagesView(kind:tab).navigationTitle("我的消息")
         case .theme: ThemeView()
+        case .palette: PaletteView()
+        case .icons: IconSettings()
         case .topics: TopicsView()
         case .list(let feed,let title): FeedView(feed:feed).navigationTitle(title)
         case .settings: SettingsView()
