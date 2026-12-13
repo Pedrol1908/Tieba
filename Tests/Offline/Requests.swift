@@ -104,7 +104,7 @@ actor FixtureServer {
             Step(add,try proto("AddPost",["tid":"11","pid":"37","info":["need_vcode":"1"]])),
             Step(add,try proto("AddPost",["tid":"12","pid":"37"])),
             Step(add,try proto("AddPost",["msg":"请先核对"])),
-            Step(add,try proto("AddPost",["tid":"11","pid":"38"])),
+            Step(add,try proto("AddPost",["tid":"11","pid":"38","exp":["inc":"3"]])),
             Step(add,Data(),status:0),
             Step(thread,json(["error_code":0,"anti":["need_vcode":"1"],"tid":"99"])),
             Step(thread,json(["error_code":0,"error":["errno":78,"errmsg":"需验证"],"tid":"99"])),
@@ -115,13 +115,15 @@ actor FixtureServer {
         await rejected("主题编号") { _ = try await client.publish(draft,content:"测试") }
         await rejected("请先核对") { _ = try await client.publish(draft,content:"测试") }
         let replyID = try await client.publish(draft,content:"测试")
-        precondition(replyID == "38")
+        precondition(replyID.id == "38" && replyID.experience == 3)
         await rejected { _ = try await client.publish(draft,content:"测试") }
         await rejected("验证") { _ = try await client.publish(topic,content:"测试") }
         await rejected("需验证") { _ = try await client.publish(topic,content:"测试") }
         await rejected("成功确认") { _ = try await client.publish(topic,content:"测试") }
         let threadID = try await client.publish(topic,content:"测试")
-        precondition(threadID == "99")
+        precondition(threadID.id == "99" && threadID.experience == 0)
+        var invalid = draft; invalid.sub = "13"
+        await rejected("楼层") { _ = try await client.publish(invalid,content:"测试") }
         print("PASS: thread and reply confirmations, wrong thread ID, verification, missing ID and no retry")
 
         let upload = "/c/s/uploadPicture"
@@ -143,6 +145,15 @@ actor FixtureServer {
         precondition(tag == "#(pic,77,30,40)")
         await rejected("验证") { _ = try await client.upload(photo,width:30,height:40,bar:"测试",original:false,watermark:.user) }
         await rejected { _ = try await client.upload(photo,width:30,height:40,bar:"测试",original:false,watermark:.user) }
+        await server.prepare([Step(upload,ok)])
+        var checks = 0
+        await rejected("停止上传") {
+            _ = try await client.upload(photo,width:30,height:40,bar:"测试",original:true,watermark:.off) {
+                checks += 1
+                return checks == 1
+            }
+        }
+        precondition(checks == 2)
         print("PASS: multipart final byte, watermark, interrupted photo upload and no partial publish")
 
         let login = "/c/s/login"
@@ -227,6 +238,7 @@ actor FixtureServer {
         await rejected("无法移除") { try await client.bookmark(updated) }
         try await client.bookmark(removed)
         print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
+        try await testSigning(client:client,locked:locked,guest:guest)
         let total = await server.finish()
         print("PASS: \(total) offline transport responses, no real requests")
     }

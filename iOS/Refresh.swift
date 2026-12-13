@@ -38,19 +38,15 @@ enum RefreshPolicy {
     }
 }
 
-extension Client {
-    func groupSign(_ bars:[Bar]) async throws -> Set<String> {
-        try Access.check(false,safe:safe,account:account)
-        let limits = try await form("/c/f/forum/getforumlist")
-        try Task.checkCancellation()
-        let ids = SignPlan.eligible(bars,limits:limits)
-        guard !ids.isEmpty else { return [] }
-        let result = try await form("/c/c/forum/msign",["forum_ids":ids.joined(separator:","),"authsid":"null","user_id":account?.id ?? ""])
-        return try SignPlan.confirmed(result,requested:ids)
-    }
-}
-
 extension Store {
+    func signOptions(session:UUID,automatic:Bool) -> SignOptions? {
+        guard canWrite,session == writeSession else { return nil }
+        if automatic {
+            guard autoEnabled,!manualSigning else { return nil }
+        } else if !manualSigning { return nil }
+        return SignOptions(owner:selected,excluded:Set(prefs.excluded),batch:prefs.useMSign,bonus:prefs.doubleXP,
+                           stopOnError:prefs.failStop,delay:prefs.nextSignDelay)
+    }
     var autoEnabled:Bool { canWrite && !selected.isEmpty && prefs.autoOwner == selected }
     var notificationsEnabled:Bool { account != nil && prefs.notifyOwner == selected }
     func setNotifications(_ enabled:Bool) {
@@ -78,7 +74,7 @@ extension Store {
     }
     func runScheduled() async {
         guard !backgroundBusy else { return }
-        let owner = selected
+        let owner = selected, session = writeSession
         guard !owner.isEmpty && (autoEnabled || notificationsEnabled) else { return }
         backgroundBusy = true
         defer { backgroundBusy = false; scheduleRefresh() }
@@ -99,35 +95,32 @@ extension Store {
                 if prefs.noticeToken != token { InboxDelegate.clearRead(InboxCounts()); break }
             }
         }
-        let now = Date(), day = RefreshPolicy.dateToken(Date())
-        guard !Task.isCancelled, autoEnabled && selected == owner, !manualSigning,
+        let now = Date(), day = RefreshPolicy.dateToken(now)
+        guard !Task.isCancelled,signOptions(session:session,automatic:true) != nil,
               now >= RefreshPolicy.window(now,minutes:prefs.signMinute),prefs.lastAutoDay != day else { return }
         do {
             let current = try await client.validated()
-            guard !Task.isCancelled, current.id == owner, selected == owner, autoEnabled else { return }
+            guard !Task.isCancelled,current.id == owner,signOptions(session:session,automatic:true) != nil else { return }
             try store(current,activate:false)
             let list = try await client.allBars().filter { !$0.signed && !prefs.excluded.contains($0.id) }
-            guard !Task.isCancelled, selected == owner, autoEnabled, !manualSigning else { return }
-            // Do not replay an ambiguous write if the process is suspended or killed.
+            guard prefs.lastAutoDay != day, RefreshPolicy.dateToken(Date()) == day else { return }
+            let report = try await client.signForums(list,options:{
+                guard RefreshPolicy.dateToken(Date()) == day else { return nil }
+                return self.signOptions(session:session,automatic:true)
+            },beforeFirstWrite:{
+                // Persist before a write, never before a read that can fail or be cancelled.
+                self.prefs.lastAutoDay = day
+                self.prefs.autoReport = "\(day) · 开始处理 \(list.count) 个吧"
+            },progress:{ current in
+                self.prefs.autoReport = "\(day) · " + current.summary(total:list.count)
+            })
+            guard signOptions(session:session,automatic:true) != nil else { return }
             prefs.lastAutoDay = day
-            prefs.autoReport = "\(day) · 开始处理 \(list.count) 个吧"
-            var signed = Set<String>()
-            if prefs.useMSign && !list.isEmpty { signed = try await client.groupSign(list) }
-            guard selected == owner, autoEnabled else { return }
-            var failures = 0
-            for (index,bar) in list.filter({ !signed.contains($0.id) }).enumerated() {
-                if index > 0 { try await Task.sleep(for:.seconds(prefs.nextSignDelay)) }
-                guard !Task.isCancelled, selected == owner, autoEnabled, !manualSigning else { return }
-                guard !prefs.excluded.contains(bar.id) else { continue }
-                do { try await client.sign(bar,bonus:prefs.doubleXP); signed.insert(bar.id) }
-                catch { failures += 1; if prefs.failStop { break } }
-                guard selected == owner, autoEnabled else { return }
-                prefs.autoReport = "\(day) · 成功 \(signed.count)，失败 \(failures)，共 \(list.count) 个吧"
-            }
-            guard selected == owner, autoEnabled else { return }
-            prefs.autoReport = "\(day) · 成功 \(signed.count)，失败 \(failures)，共 \(list.count) 个吧"
+            prefs.autoReport = "\(day) · " + (list.isEmpty ? "没有需要签到的吧" : report.summary(total:list.count))
         } catch {
-            if selected == owner { prefs.autoReport = "\(day) · " + (Task.isCancelled ? "系统中断了任务，请检查签到结果" : error.localizedDescription) }
+            if writeSession == session && autoEnabled {
+                prefs.autoReport = "\(day) · " + (Task.isCancelled ? "系统中断了任务，请检查签到结果" : error.localizedDescription)
+            }
         }
     }
 }

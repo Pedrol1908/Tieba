@@ -62,6 +62,22 @@ func testReadingAndUpload() throws {
     precondition(Draft(tid:"42",pid:"72",sub:"73").destination(afterPublishing:"74") == .thread("42","72","74"))
     precondition(Draft(tid:"42",pid:"72").destination(afterPublishing:"0") == nil)
     print("PASS: published thread, floor and nested reply use the new server ID and preserve the parent")
+    let oldDraft = Data(#"{"uid":"1","fid":"2","bar":"测试","tid":"11","pid":"31","sub":"19","authorID":"9","target":"旧","title":"","text":"草稿","hidden":false}"#.utf8)
+    var nested = try JSONDecoder().decode(Draft.self,from:oldDraft)
+    let legacy = try nested.content(pictures:[],tail:"")
+    precondition(legacy == "草稿" && !nested.hidden && !nested.acceptsImages)
+    nested.target = "收件人"; nested.portrait = "tb.1.mock"
+    let addressed = try nested.content(pictures:[],tail:"尾巴")
+    precondition(addressed == "回复 #(reply, tb.1.mock, 收件人) :草稿\n尾巴")
+    nested.target = "甲)#(pic,22,1,1"
+    let plain = try nested.content(pictures:[],tail:"")
+    precondition(plain == "草稿" && (try? nested.content(pictures:["图"],tail:"")) == nil)
+    let topic = Draft(bar:"测试",text:"正文")
+    let text = try topic.content(pictures:["第一张","第二张"],tail:" 尾巴 ")
+    precondition(topic.hidden && text == "正文\n第一张\n第二张\n尾巴")
+    precondition((try? topic.content(pictures:Array(repeating:"图",count:10),tail:"")) == nil)
+    precondition((try? Draft().content(pictures:[],tail:"尾巴")) == nil)
+    print("PASS: compatible drafts, addressed nested text, attachment rules, picture order, privacy default and tail")
 
     let one = Bar(Node(["forum_id":"9007199254740993","forum_name":"B","level_id":2,"hot_num":27] as Object))
     let two = Bar(Node(["forum_id":"9007199254740994","forum_name":"a","level_id":5,"hot_num":27] as Object))

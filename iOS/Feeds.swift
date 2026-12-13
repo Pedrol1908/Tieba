@@ -101,7 +101,7 @@ struct ForumView: View {
                         if store.canWrite {
                             Button(bar.liked ? "取消关注" : "关注本吧",systemImage:"person.badge.plus") { action(false) }
                             Button(bar.signed ? "今天已签到" : "签到",systemImage:"calendar.badge.checkmark") { action(true) }
-                                .disabled(bar.signed)
+                                .disabled(bar.signed || store.manualSigning || store.backgroundBusy)
                         }
                     }
                     Button(store.savedBars.contains(name) ? "取消固定" : "固定到进吧",systemImage:"pin") {
@@ -121,21 +121,29 @@ struct ForumView: View {
         }
     }
     func action(_ signing:Bool) {
-        guard var current = bar, !busy else { return }
+        guard var current = bar,!busy,store.canWrite else { return }
+        let client = store.client, session = store.writeSession
+        if signing {
+            guard !store.manualSigning,!store.backgroundBusy else { return }
+            store.manualSigning = true
+        }
         busy = true
         Task {
-            defer { busy = false }
+            defer { busy = false; if signing { store.manualSigning = false } }
+            guard store.writeSession == session else { return }
             do {
                 if signing {
-                    try await store.client.sign(current,bonus:store.prefs.doubleXP)
+                    let result = try await client.sign(current,bonus:store.prefs.doubleXP)
+                    guard store.writeSession == session else { return }
                     current.signed = true
-                    store.alert = "签到成功"
+                    store.alert = result
                 } else {
-                    try await store.client.likeBar(current)
+                    try await client.likeBar(current)
+                    guard store.writeSession == session else { return }
                     current.liked.toggle()
                 }
                 bar = current
-            } catch { store.alert = error.localizedDescription }
+            } catch { if store.writeSession == session { store.alert = error.localizedDescription } }
         }
     }
 }

@@ -122,22 +122,26 @@ private struct EmoteTile:View {
 
 struct EmoticonPanel:View {
     let addCode:(String)->Void
+    var allowStickers = true
     let addSticker:(SavedSticker)->Void
     @State private var selected = 0
     @State private var stickers = SavedSticker.list()
     @State private var failure = ""
     var body:some View {
         VStack(spacing:12) {
-            Picker("表情",selection:$selected) {
-                Text("默认").tag(0)
-                Text("收藏").tag(1)
-            }.pickerStyle(.segmented)
+            if allowStickers {
+                Picker("表情",selection:$selected) {
+                    Text("默认").tag(0)
+                    Text("收藏").tag(1)
+                }.pickerStyle(.segmented)
+            }
             if selected == 0 {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:40))],spacing:6) {
                     ForEach(Emoticons.options) { item in
                         Button { addCode(item.code) } label: {
                             EmoteTile(item:item)
                         }.buttonStyle(.borderless).accessibilityLabel(item.name)
+                            .accessibilityIdentifier("emote." + item.id)
                     }
                 }
             } else if stickers.isEmpty {

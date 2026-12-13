@@ -260,6 +260,7 @@ struct Bar: Identifiable, Hashable {
 
 enum SignPlan {
     static func eligible(_ bars:[Bar],limits:Node) -> [String] {
+        if limits["can_use"].present && !limits["can_use"].yes { return [] }
         guard let level = Int(limits["level"].value),level >= 0,limits["msign_step_num"].int > 0 else { return [] }
         return bars.filter { !$0.signed && $0.id.number > 0 && $0.level >= level }
             .unique().prefix(limits["msign_step_num"].int).map(\.id)
@@ -273,13 +274,31 @@ enum SignPlan {
         for row in result["info"].list {
             let id = row["forum_id"].value
             guard expected.contains(id) else { continue }
-            guard reported.insert(id).inserted,["0","1","true","false"].contains(row["signed"].value) else {
+            let code = row["error"].text("err_no","errno")
+            guard reported.insert(id).inserted,["0","1","true","false"].contains(row["signed"].value),
+                  !row["signed"].yes || code.isEmpty || code == "0" else {
                 throw Failure("批量签到状态不明确，请刷新确认")
             }
             if row["signed"].yes { signed.insert(id) }
         }
         guard reported == expected else { throw Failure("部分贴吧未返回结果，请刷新确认") }
         return signed
+    }
+}
+
+struct SignOptions {
+    let owner:String
+    var excluded:Set<String> = []
+    var batch = true, bonus = true, stopOnError = true
+    var delay:Double = 2
+}
+
+struct SignReport {
+    var entries = [String:String]()
+    var failures = 0
+    var successes:Int { entries.count - failures }
+    func summary(total:Int) -> String {
+        "成功 \(successes)，失败 \(failures)，未处理 \(max(0,total-entries.count))"
     }
 }
 
@@ -702,9 +721,22 @@ struct AvatarCrop {
 
 struct Draft: Identifiable, Codable, Equatable {
     var uid = "", fid = "", bar = "", tid = "", pid = "", sub = "", authorID = "", target = ""
-    var title = "", text = "", hidden = false
+    var portrait:String?
+    var title = "", text = "", hidden = true
     var id: String { [uid,bar,tid,pid,sub].joined(separator:"/") }
     var label: String { tid.isEmpty ? "发布主题" : (target.isEmpty ? "回复帖子" : "回复 \(target)") }
+    var acceptsImages:Bool { pid.isEmpty && sub.isEmpty }
+    func content(pictures:[String],tail:String) throws -> String {
+        guard pictures.count <= 9,acceptsImages || pictures.isEmpty else { throw Failure("楼中楼仅支持文字和默认表情，其他帖子最多 9 张图。") }
+        guard !text.clean.isEmpty || !pictures.isEmpty else { throw Failure("请先输入内容") }
+        var body = text
+        if !sub.isEmpty,let portrait,!portrait.clean.isEmpty,!target.clean.isEmpty,
+           [portrait,target].allSatisfy({ !$0.contains(where:{ ",()\r\n#".contains($0) }) }) {
+            body = "回复 #(reply, \(portrait), \(target)) :" + body
+        }
+        let parts = [body.clean.isEmpty ? "" : body] + pictures + [tail.clean]
+        return parts.filter { !$0.isEmpty }.joined(separator:"\n")
+    }
     func destination(afterPublishing newID:String) -> EntryPoint? {
         guard newID.number > 0 else { return nil }
         if tid.isEmpty { return .thread(newID,"","") }
@@ -713,4 +745,9 @@ struct Draft: Identifiable, Codable, Equatable {
         guard pid.number > 0 else { return nil }
         return .thread(tid,pid,newID)
     }
+}
+
+struct PublishReceipt {
+    let id:String
+    var experience = 0
 }

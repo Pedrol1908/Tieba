@@ -438,8 +438,16 @@ extension Client {
         if !initial.birthdayVisible.isEmpty { value["birthday_show_status"] = initial.birthdayVisible }
         return value
     }
-    func sign(_ bar:Bar, bonus:Bool) async throws {
-        _ = try await form("/c/c/forum/sign",["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"])
+    @discardableResult func sign(_ bar:Bar, bonus:Bool) async throws -> String {
+        guard bar.id.number > 0,!bar.name.clean.isEmpty,!bar.signed else { throw Failure("请刷新贴吧信息并核对签到状态。") }
+        let reply = try await form("/c/c/forum/sign",["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"])
+        let user = reply["user_info"]
+        guard !user["user_id"].present || user["user_id"].value == account?.id,
+              !user["is_sign_in"].present || user["is_sign_in"].yes else {
+            throw Failure("签到结果与当前账号或状态不符，请刷新核对。")
+        }
+        let points = user["sign_bonus_point"].int
+        return points > 0 ? "已签到 · 经验 +\(points)" : "已签到"
     }
     func likeBar(_ bar:Bar) async throws {
         _ = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
@@ -540,7 +548,8 @@ extension Client {
     func uploadAvatar(_ bytes:Data) async throws {
         _ = try await uploadPart("/c/c/img/portrait",data:bytes,name:"pic",fields:[:])
     }
-    func upload(_ image:Data,width:Int,height:Int,bar:String,original:Bool,watermark:PictureWatermark) async throws -> String {
+    func upload(_ image:Data,width:Int,height:Int,bar:String,original:Bool,watermark:PictureWatermark,
+                allowed:@MainActor () -> Bool = { true }) async throws -> String {
         try Access.check(false,safe:safe,account:account)
         let plan = PictureUpload(width:width,height:height,bar:bar,original:original,watermark:watermark)
         let chunks = try plan.chunks(count:image.count)
@@ -548,6 +557,7 @@ extension Client {
         var result = Node()
         for range in chunks {
             try Task.checkCancellation()
+            guard await allowed() else { throw Failure("账号或安全模式已更改，已停止上传") }
             let fields = plan.fields(range:range,total:image.count,resource:resource)
             result = try await uploadPart("/c/s/uploadPicture",data:image.subdata(in:range),name:"chunk",fields:fields)
         }
@@ -580,8 +590,13 @@ extension Client {
         if draft.pid.isEmpty { data["v_fid"] = ""; data["v_fname"] = "" }
         return data
     }
-    func publish(_ draft:Draft, content:String) async throws -> String {
-        guard draft.uid == account?.id, draft.fid.number > 0, !draft.bar.isEmpty else { throw Failure("请重新确认发帖账号和目标贴吧") }
+    func publish(_ draft:Draft, content:String) async throws -> PublishReceipt {
+        guard draft.uid == account?.id,draft.fid.number > 0,!draft.bar.clean.isEmpty,!content.clean.isEmpty,
+              draft.tid.isEmpty || draft.tid.number > 0,
+              draft.pid.isEmpty || (draft.pid.number > 0 && draft.tid.number > 0),
+              draft.sub.isEmpty || (draft.sub.number > 0 && draft.pid.number > 0) else {
+            throw Failure("请重新确认发帖账号、内容和目标贴吧或楼层")
+        }
         if draft.tid.isEmpty {
             let params = ["content":content,"kw":draft.bar,"fid":draft.fid,"title":draft.title,"is_hide":draft.hidden ? "1":"0",
                           "is_ntitle":draft.title.clean.isEmpty ? "1":"0","is_feedback":"0","reply_uid":"null","takephoto_num":"0",
@@ -590,12 +605,12 @@ extension Client {
             let d = try await form("/c/c/thread/add",params)
             let id = d.text("tid","thread_id").or(d["thread"]["id"].value)
             guard id.number > 0 else { throw Failure("未收到帖子编号，请先在个人主页确认发布结果。") }
-            return id
+            return PublishReceipt(id:id)
         }
         let data = replyFields(draft,content:content)
         let result = try await rpc("AddPost",data)
         if result["tid"].int > 0 && result["tid"].value != draft.tid { throw Failure("回帖确认的主题编号不符，请先核对结果。") }
         guard result["pid"].value.number > 0 else { throw Failure(result.text("msg","pre_msg").or("回帖未得到确认，请刷新后核对。")) }
-        return result["pid"].value
+        return PublishReceipt(id:result["pid"].value,experience:max(0,result["exp"]["inc"].int))
     }
 }

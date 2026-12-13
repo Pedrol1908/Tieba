@@ -92,7 +92,12 @@ enum Local {
     static let shared = Store()
     @Published var path = [Route]()
     @Published var wallpaper = UIImage(contentsOfFile:ThemeOptions.file.path)
-    @Published var prefs = Local.read("preferences",Preferences()) { didSet { Local.save("preferences",prefs) } }
+    @Published var prefs = Local.read("preferences",Preferences()) {
+        didSet {
+            if prefs.safe && !oldValue.safe { writeSession = UUID() }
+            Local.save("preferences",prefs)
+        }
+    }
     @Published var visits = Local.read("visits",[Visit]()) { didSet { Local.save("visits",visits) } }
     @Published var recent = Local.read("recent",[String]()) { didSet { Local.save("recent",recent) } }
     @Published var searches = Local.read("searches",[String]()) { didSet { Local.save("searches",searches) } }
@@ -105,7 +110,7 @@ enum Local {
     @Published var homeRefresh = 0
     @Published var login = false
     @Published var draft: Draft?
-    var published:EntryPoint?
+    var published:(destination:EntryPoint,experience:Int)?
     @Published var alert = ""
     @Published var revision = 0
     @Published var inbox = InboxCounts()
@@ -124,6 +129,7 @@ enum Local {
     private var activeTime = Int(Date().timeIntervalSince1970 * 1000)
     private var checkedAt:Date?
     @Published var manualSigning = false
+    private(set) var writeSession = UUID()
     @Published private(set) var wifi = false
     private let network = NWPathMonitor()
     var imageMode:ImageLoadMode { prefs.imageLoadMode ?? .automatic }
@@ -166,6 +172,7 @@ enum Local {
     }
     deinit { network.cancel() }
     func switchTo(_ id:String) {
+        writeSession = UUID()
         if selected != id {
             published = nil
             draft = nil
@@ -277,7 +284,11 @@ enum Local {
         guard !prefs.safe else { alert = "安全模式已开启"; return }
         var value = input
         value.uid = selected
-        draft = drafts.first { $0.id == value.id } ?? value
+        if let saved = drafts.first(where:{ $0.id == value.id }) {
+            // Preserve the edited text and privacy choice, but refresh the target from the opened post.
+            value.title = saved.title; value.text = saved.text; value.hidden = saved.hidden
+        }
+        draft = value
     }
     func saveDraft(_ value:Draft) {
         guard !value.uid.isEmpty, value.uid == selected else { return }
@@ -285,7 +296,7 @@ enum Local {
         if prefs.rememberDrafts && (!value.title.clean.isEmpty || !value.text.clean.isEmpty) { drafts.insert(value,at:0) }
     }
     func finishPosting() {
-        guard case let .thread(tid,pid,sub)? = published else { return }
+        guard let receipt = published,case let .thread(tid,pid,sub) = receipt.destination else { return }
         published = nil
         let destination:Route = sub.isEmpty ? .thread(tid,pid) : .nested(tid,pid,sub)
         switch path.last {
@@ -295,6 +306,7 @@ enum Local {
         default: path.append(destination)
         }
         revision += 1
+        if receipt.experience > 0 { alert = "回复成功 · 经验 +\(receipt.experience)" }
     }
     func record(_ story:Story,pid:String,authorOnly:Bool,floor:Int?) {
         guard prefs.history && !prefs.privateHistory else { return }
@@ -459,6 +471,7 @@ struct RootView: View {
             case "palette": store.path = [.palette]
             case "icons": store.path = [.icons]
             case "emotes": store.draft = Draft(bar:"苹果",tid:"1")
+            case "composer": store.draft = Draft(bar:"苹果",tid:"1",text:"本地图片预览")
             case "search": store.path = [.search("苹果","手机")]
             case "preview": store.path = [.search("","")]
             case "lookup": store.tab = .lookup

@@ -366,32 +366,102 @@ extension Client {
     }
     func bars(_ uid: String, page: Int) async throws -> ([Bar],Bool) {
         if uid == account?.id {
-            let data = try await form("/c/f/forum/forumGuide",["sort_type":"0","call_from":"1","page_no":String(page),
-                                                               "res_num":"50","top_forum_num":"0"])
-            // forumGuide returns only followed forums and often omits is_like.
-            let bars = data["like_forum"].list.compactMap { row -> Bar? in
+            guard let account,uid.number > 0,page > 0 else { throw Failure("请先登录") }
+            // ITiebaApi.allForumGuideFlow uses 3/3 for the followed list and requests 50 rows at a time.
+            let data = try await form("/c/f/forum/forumGuide",["sort_type":"3","call_from":"3","page_no":String(page),
+                                                               "res_num":"50","top_forum_num":"0","tbs":account.tbs])
+            if data["is_login"].present && !data["is_login"].yes { throw Failure("登录状态已失效，请重新登录。") }
+            let more = data["like_forum_has_more"]
+            guard data["like_forum"].raw is [Any], !more.present || ["0","1","true","false"].contains(more.value) else {
+                throw Failure("未收到完整的关注列表，请刷新后重试。")
+            }
+            let bars = try data["like_forum"].list.map { row -> Bar in
                 var bar = Bar(row)
-                guard bar.id.number > 0 && !bar.name.clean.isEmpty else { return nil }
+                guard bar.id.number > 0 && !bar.name.clean.isEmpty else { throw Failure("关注列表中的贴吧信息不完整。") }
                 bar.liked = true
                 return bar
-            }.unique()
-            return (bars,!bars.isEmpty && data["like_forum_has_more"].yes)
+            }
+            guard !bars.isEmpty || !more.yes else { throw Failure("关注列表缺页，请刷新后重试。") }
+            return (bars,more.yes)
         }
         let d = try await form("/c/f/forum/like",["page_no":String(page),"page_size":"50","uid":account?.id ?? "",
                                                   "friend_uid":uid,"is_guest":"1"])
         let users = (d["forum_list"]["non-gconforum"].list + d["common_forum_list"]["non-gconforum"].list).map { Bar($0) }.unique()
         return (users,!users.isEmpty && d["has_more"].yes)
     }
-    func allBars() async throws -> [Bar] {
+    func allBars(pageLimit:Int = 200) async throws -> [Bar] {
         guard let account else { throw Failure("请先登录") }
-        var page = 1, result: [Bar] = []
-        while true {
+        var result = [Bar](), index = [String:Int]()
+        var page = 1
+        while page <= pageLimit {
             try Task.checkCancellation()
             let (items,more) = try await bars(account.id,page:page)
-            let merged = (result + items).unique()
-            if !more || merged.count == result.count { return merged }
-            result = merged
+            let before = result.count
+            for item in items {
+                if let i = index[item.id] {
+                    if item.signed { result[i].signed = true }
+                } else {
+                    index[item.id] = result.count
+                    result.append(item)
+                }
+            }
+            if !items.isEmpty && result.count == before { throw Failure("关注列表出现重复页，请刷新后重试。") }
+            if !more { return result }
             page += 1
         }
+        throw Failure("关注列表分页过多，无法确认完整范围，已停止。")
+    }
+
+    // Recheck the live owner's permission and exclusions after each await, including the limits lookup.
+    @MainActor func signForums(_ bars:[Bar], options:() -> SignOptions?, beforeFirstWrite:() -> Void,
+                               progress:(SignReport) -> Void) async throws -> SignReport {
+        try Access.check(false,safe:safe,account:account)
+        func current() throws -> SignOptions {
+            try Task.checkCancellation()
+            guard let value = options(),value.owner == account?.id else { throw Failure("账号或签到设置已改变，已停止签到。") }
+            return value
+        }
+        let initial = try current()
+        let pending = bars.filter { !$0.signed && !initial.excluded.contains($0.id) }.unique()
+        guard !pending.isEmpty else { return SignReport() }
+        var report = SignReport(), started = false
+        if initial.batch {
+            let limits = try await form("/c/f/forum/getforumlist",["user_id":initial.owner])
+            let config = try current()
+            let ids = SignPlan.eligible(pending.filter { !config.excluded.contains($0.id) },limits:limits)
+            if config.batch && !ids.isEmpty {
+                beforeFirstWrite()
+                started = true
+                let reply = try await form("/c/c/forum/msign",["forum_ids":ids.joined(separator:","),
+                                                               "authsid":"null","user_id":initial.owner])
+                _ = try current()
+                for id in try SignPlan.confirmed(reply,requested:ids) { report.entries[id] = "已批量签到" }
+                progress(report)
+            }
+        }
+        var wait = false
+        for bar in pending where report.entries[bar.id] == nil {
+            let config = try current()
+            if config.excluded.contains(bar.id) { continue }
+            if wait && config.delay > 0 { try await Task.sleep(for:.seconds(config.delay)) }
+            let active = try current()
+            if active.excluded.contains(bar.id) { continue }
+            if !started { beforeFirstWrite(); started = true }
+            wait = true
+            do {
+                let result = try await sign(bar,bonus:active.bonus)
+                _ = try current()
+                report.entries[bar.id] = result
+            } catch {
+                let latest = try current()
+                report.entries[bar.id] = error.localizedDescription
+                report.failures += 1
+                progress(report)
+                if latest.stopOnError { break }
+                continue
+            }
+            progress(report)
+        }
+        return report
     }
 }

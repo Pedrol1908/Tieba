@@ -146,7 +146,8 @@ struct CommentView: View {
     }
     func reply() {
         let draft = Draft(fid:story.fid,bar:story.bar,tid:story.tid,pid:parent.or(post.id),
-                            sub:parent.isEmpty ? "" : post.id,authorID:post.author.id,target:post.author.display)
+                            sub:parent.isEmpty ? "" : post.id,authorID:post.author.id,target:post.author.display,
+                            portrait:post.author.portrait)
         if let compose { compose(draft) } else { store.compose(draft) }
     }
 }

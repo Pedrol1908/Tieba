@@ -190,10 +190,31 @@ private struct Attachment:Identifiable {
             let image = try thumbnail(size)
             let ui = UIImage(cgImage:image)
             if let jpeg = ui.jpegData(compressionQuality:0.95),jpeg.count <= limit {
-                return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:ui.preparingThumbnail(of:CGSize(width:240,height:240)) ?? ui)
+                return Attachment(bytes:jpeg,width:image.width,height:image.height,preview:UIImage(cgImage:try thumbnail(240)))
             }
         }
         throw Failure("图片无法转换到规定大小内")
+    }
+}
+
+private struct ComposerImage:Identifiable {
+    let standard:Attachment
+    let high:Attachment
+    var id:UUID { standard.id }
+
+    // Keep only bounded encodings in this editor. Never save source files to the draft database.
+    static func prepare(_ data:Data,preserve:Bool) async throws -> Self {
+        let high = try await Attachment.decode(data,maximum:4096,original:true,preserve:preserve)
+        try Task.checkCancellation()
+        if !high.unchanged,max(high.width,high.height) <= 2560,high.bytes.count <= PictureUpload.limit(original:false) {
+            return Self(standard:high,high:high)
+        }
+        let standard = try await Attachment.decode(data)
+        return Self(standard:standard,high:high)
+    }
+    static func sticker(_ item:SavedSticker) throws -> Self {
+        let file = try Attachment.sticker(item)
+        return Self(standard:file,high:file)
     }
 }
 
@@ -202,7 +223,9 @@ struct Composer:View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var draft:Draft
-    @State private var attachments:[Attachment] = []
+    @State private var attachments:[ComposerImage] = []
+    @State private var originalOverride:Bool?
+    @State private var submission:Task<Void,Never>?
     @State private var working = false
     @State private var decoding = false
     @State private var confirm = false
@@ -211,6 +234,13 @@ struct Composer:View {
     @State private var progress = ""
     @State private var emojis = false
     @State private var selection:TextSelection?
+    private var original:Bool { originalOverride ?? store.prefs.original }
+    private var preserve:Bool { store.prefs.original && store.prefs.preserveImageFile == true }
+    private var containsSource:Bool { original && preserve && attachments.contains { $0.high.unchanged } }
+    private var maySubmit:Bool {
+        !working && !sent && !decoding && store.canWrite && !draft.uid.isEmpty && store.selected == draft.uid &&
+        (!draft.text.clean.isEmpty || !attachments.isEmpty)
+    }
     init(initial:Draft) {
         _draft = State(initialValue:initial)
         #if DEBUG && targetEnvironment(simulator)
@@ -226,46 +256,39 @@ struct Composer:View {
                         Toggle("在个人主页隐藏",isOn:$draft.hidden)
                     }
                     TextEditor(text:$draft.text,selection:$selection).frame(minHeight:180)
+                        .accessibilityIdentifier("composer.body")
                         .overlay(alignment:.topLeading) {
                             if draft.text.isEmpty { Text("写下想说的话…").foregroundStyle(.tertiary).padding(.vertical,8).padding(.horizontal,5).allowsHitTesting(false) }
                         }
                     HStack {
-                        ImagePickerButton(title:"图片",icon:"photo.on.rectangle",limit:9-attachments.count,busy:$decoding,message:$problem) { data in
-                            let original = store.prefs.original
-                            let photo = try await Attachment.decode(data,maximum:original ? 4096 : 2560,
-                                original:original,preserve:store.prefs.preserveImageFile == true)
-                            try Task.checkCancellation()
-                            guard attachments.count < 9 else { throw Failure("最多添加 9 张图片") }
-                            attachments.append(photo)
+                        if draft.acceptsImages {
+                            ImagePickerButton(title:"图片",icon:"photo.on.rectangle",limit:9-attachments.count,busy:$decoding,message:$problem,
+                                              receive:addPhoto)
                         }
                         Button("表情",systemImage:"face.smiling") { emojis.toggle() }.buttonStyle(.borderless)
+                            .accessibilityIdentifier("composer.emotes")
                         Spacer()
                         Text("\(draft.text.count) 字").font(.caption).foregroundStyle(.secondary)
                     }
-                    if emojis {
-                        EmoticonPanel(addCode:insert,addSticker:{ item in
-                            guard attachments.count < 9, !decoding else { problem = "最多添加 9 张图片，请等待全部图片处理完毕。"; return }
-                            do { attachments.append(try Attachment.sticker(item)) }
-                            catch { problem = error.localizedDescription }
-                        })
-                    }
                     if !attachments.isEmpty {
-                        if attachments.contains(where:\.unchanged) {
+                        Toggle("本次上传请求保留原图",isOn:Binding(get:{ original },set:{ originalOverride = $0 }))
+                            .accessibilityIdentifier("composer.original")
+                        if containsSource {
                             Label("包含未处理的原文件，可能保留拍摄位置等信息。",systemImage:"exclamationmark.triangle")
                                 .font(.caption).foregroundStyle(.orange)
+                        } else if original {
+                            Text("将上传重新编码的图片，原文件上传须在设置中另行允许。")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("composer.reencoded")
                         }
-                        ScrollView(.horizontal) {
-                            HStack {
-                                ForEach(attachments) { photo in
-                                    Image(uiImage:photo.preview).resizable().scaledToFill().frame(width:86,height:86)
-                                        .clipped().clipShape(.rect(cornerRadius:10))
-                                        .overlay(alignment:.topTrailing) {
-                                            Button { attachments.removeAll { $0.id == photo.id } } label:{ Image(systemName:"xmark.circle.fill") }
-                                                .buttonStyle(.borderless).foregroundStyle(Color.white, Color.black)
-                                        }
-                                }
-                            }
-                        }
+                        photoStrip
+                    }
+                    if emojis {
+                        EmoticonPanel(addCode:insert,allowStickers:draft.acceptsImages,addSticker:{ item in
+                            guard draft.acceptsImages,attachments.count < 9,!decoding else { problem = "最多添加 9 张图片，请等待全部图片处理完毕。"; return }
+                            do { attachments.append(try ComposerImage.sticker(item)) }
+                            catch { problem = error.localizedDescription }
+                        })
                     }
                 }
                 if store.prefs.useTail && !store.prefs.tail.isEmpty { Text(store.prefs.tail).foregroundStyle(.secondary) }
@@ -275,15 +298,15 @@ struct Composer:View {
             }.disabled(working)
             .navigationTitle(draft.label).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(working) }
+                ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() }.disabled(working).accessibilityIdentifier("composer.close") }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("发布") { if store.prefs.warn { confirm = true } else { send() } }
-                        .disabled(working || decoding || !store.canWrite || (draft.text.clean.isEmpty && attachments.isEmpty))
+                    Button("发布") { if store.prefs.warn || containsSource { confirm = true } else { send() } }
+                        .disabled(!maySubmit).accessibilityIdentifier("composer.send")
                 }
             }
         }
         .interactiveDismissDisabled(working)
-        .confirmationDialog("使用第三方客户端发布可能触发账号限制。确认发布？",isPresented:$confirm,titleVisibility:.visible) {
+        .confirmationDialog(containsSource ? "原文件可能包含拍摄位置等个人信息。确认上传并发布？" : "使用第三方客户端发布可能触发账号限制。确认发布？",isPresented:$confirm,titleVisibility:.visible) {
             Button("确认发布") { send() }
         }
         .task(id:draft) {
@@ -294,7 +317,43 @@ struct Composer:View {
             } catch {}
         }
         .onChange(of:phase) { _,state in if state != .active { saveText() } }
-        .onDisappear { saveText() }
+        .onDisappear { submission?.cancel(); saveText() }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "composer", draft.uid.isEmpty,attachments.isEmpty else { return }
+            decoding = true
+            defer { decoding = false }
+            do {
+                for item in Emote.catalog.prefix(2) {
+                    if let data = item.data { try await addPhoto(data) }
+                }
+            } catch { problem = error.localizedDescription }
+        }
+        #endif
+    }
+    private var photoStrip:some View {
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(Array(attachments.enumerated()),id:\.element.id) { index,photo in
+                    Image(uiImage:photo.standard.preview).resizable().scaledToFill().frame(width:86,height:86)
+                        .clipped().clipShape(.rect(cornerRadius:10))
+                        .overlay(alignment:.topTrailing) {
+                            Button { attachments.removeAll { $0.id == photo.id } } label:{
+                                Image(systemName:"xmark.circle.fill").frame(width:36,height:36).contentShape(.rect)
+                            }
+                            .buttonStyle(.borderless).foregroundStyle(Color.white, Color.black)
+                            .accessibilityLabel("移除第 \(index+1) 张图片")
+                            .accessibilityIdentifier("composer.remove.\(index)")
+                        }
+                }
+            }
+        }
+    }
+    private func addPhoto(_ data:Data) async throws {
+        let photo = try await ComposerImage.prepare(data,preserve:preserve)
+        try Task.checkCancellation()
+        guard draft.acceptsImages,attachments.count < 9 else { throw Failure("最多添加 9 张图片") }
+        attachments.append(photo)
     }
     private func saveText() {
         guard !sent,store.prefs.rememberDrafts,!draft.uid.isEmpty,store.selected == draft.uid else { return }
@@ -309,27 +368,39 @@ struct Composer:View {
         } else { draft.text += text }
     }
     func send() {
-        guard !working && store.canWrite && draft.uid == store.selected else { return }
+        guard maySubmit else { return }
+        saveText()
+        let session = store.writeSession, client = store.client
+        let requestOriginal = original, allowFile = preserve
+        let tail = store.prefs.useTail ? store.prefs.tail : ""
+        let watermark = store.prefs.watermark ?? .forum
+        let photos = attachments.map { photo in
+            requestOriginal && (!photo.high.unchanged || allowFile) ? photo.high : photo.standard
+        }
         working = true; problem = ""
-        Task {
-            defer { working = false }
+        submission = Task {
+            defer { working = false; submission = nil }
             do {
-                let client = store.client
-                var content = draft.text.clean
-                for (i,photo) in attachments.enumerated() {
-                    guard store.canWrite && store.selected == draft.uid else { throw Failure("账号或安全模式已更改，已停止上传") }
-                    progress = "正在上传图片 \(i+1)/\(attachments.count)"
-                    content += try await client.upload(photo.bytes,width:photo.width,height:photo.height,bar:draft.bar,
-                        original:store.prefs.original,watermark:store.prefs.watermark ?? .forum)
+                var tags = [String]()
+                for (i,photo) in photos.enumerated() {
+                    progress = "正在上传图片 \(i+1)/\(photos.count)"
+                    let tag = try await client.upload(photo.bytes,width:photo.width,height:photo.height,bar:draft.bar,
+                        original:requestOriginal,watermark:watermark) {
+                        store.canWrite && store.writeSession == session && store.selected == draft.uid && (!photo.unchanged || preserve)
+                    }
+                    tags.append(tag)
                 }
-                guard store.canWrite && store.selected == draft.uid else { throw Failure("账号或安全模式已更改，已停止发布") }
-                if store.prefs.useTail && !store.prefs.tail.clean.isEmpty { content += "\n" + store.prefs.tail.clean }
+                try Task.checkCancellation()
+                guard store.canWrite,store.writeSession == session,store.selected == draft.uid else { throw Failure("账号或安全模式已更改，已停止发布") }
+                let content = try draft.content(pictures:tags,tail:tail)
                 progress = "正在提交"
-                let id = try await client.publish(draft,content:content)
+                let receipt = try await client.publish(draft,content:content)
+                guard store.writeSession == session,store.selected == draft.uid else { return }
                 sent = true
                 store.drafts.removeAll { $0.id == draft.id }
-                guard store.selected == draft.uid else { return }
-                store.published = draft.destination(afterPublishing:id)
+                if let destination = draft.destination(afterPublishing:receipt.id) {
+                    store.published = (destination,receipt.experience)
+                }
                 dismiss()
             } catch {
                 saveText()

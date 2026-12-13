@@ -8,6 +8,7 @@ struct SignView:View {
     @State private var running = false
     @State private var confirm = false
     @State private var issue = ""
+    @State private var owner = ""
     @State private var task:Task<Void,Never>?
     var candidates:[Bar] {
         bars.filter { !$0.signed && !store.prefs.excluded.contains($0.id) && report[$0.id] == nil }
@@ -27,13 +28,15 @@ struct SignView:View {
                 } else {
                     Button("一键签到 · \(candidates.count) 个吧") {
                         if store.prefs.confirmSign { confirm = true } else { start(candidates) }
-                    }.disabled(candidates.isEmpty || !store.canWrite || fetching || store.backgroundBusy)
+                    }.disabled(candidates.isEmpty || !store.canWrite || fetching || store.backgroundBusy || !issue.isEmpty)
                 }
             } footer: {
                 Text("手动签到离开本页后停止。双倍经验使用上游的 from_widget 参数，实际奖励由贴吧决定。取消勾选可排除该吧。")
             }
             ScheduledOptions()
-            if fetching { ProgressView("读取关注列表") }
+            if store.backgroundBusy { ProgressView("等待后台检查结束") }
+            else if fetching { ProgressView("读取关注列表") }
+            else if bars.isEmpty && issue.isEmpty { Text("暂无关注的吧").foregroundStyle(.secondary) }
             if !issue.isEmpty { StatusView(message:issue,retry:{ Task { await load() } }) }
             if !report.isEmpty {
                 Section("本轮结果") {
@@ -54,37 +57,47 @@ struct SignView:View {
         .confirmationDialog("将为 \(candidates.count) 个吧签到",isPresented:$confirm,titleVisibility:.visible) {
             Button("开始签到") { start(candidates) }
         }
-        .task { await load() }.refreshable { await load() }
+        .task(id:store.selected) { await load() }.refreshable { await load() }
+        .onChange(of:store.backgroundBusy) { _,busy in
+            if !busy && !running { Task { await load() } }
+        }
         .onDisappear { task?.cancel() }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didEnterBackgroundNotification)) { _ in task?.cancel() }
     }
     func load() async {
-        guard !running && !fetching else { return }
+        guard !running && !fetching && !store.backgroundBusy else { return }
+        let id = store.selected
         fetching = true; issue = ""
+        owner = ""; bars = []; report = [:]
         defer { fetching = false }
-        do { bars = try await store.client.allBars(); report = [:] }
-        catch { if !Task.isCancelled { issue = error.localizedDescription } }
+        do {
+            let list = try await store.client.allBars()
+            guard !Task.isCancelled,id == store.selected else { return }
+            owner = id; bars = list
+        } catch { if !Task.isCancelled,id == store.selected { issue = error.localizedDescription } }
     }
     func start(_ list:[Bar]) {
-        guard !running && !store.manualSigning && !store.backgroundBusy && store.canWrite && !list.isEmpty else { return }
-        let owner = store.selected
+        guard !running,!fetching,!store.manualSigning,!store.backgroundBusy,store.canWrite,!list.isEmpty,
+              owner == store.selected,issue.isEmpty else { return }
+        let session = store.writeSession
         running = true
         store.manualSigning = true
         task = Task {
             defer { running = false; store.manualSigning = false }
-            guard !Task.isCancelled,store.selected == owner,store.canWrite else { return }
-            var completed = Set<String>()
-            if store.prefs.useMSign {
-                do {
-                    completed = try await store.client.groupSign(list)
-                    for id in completed { report[id] = "已批量签到" }
-                } catch { issue = error.localizedDescription; return }
-            }
-            for (i,bar) in list.filter({ !completed.contains($0.id) }).enumerated() {
-                if i > 0 { try? await Task.sleep(for:.seconds(store.prefs.nextSignDelay)) }
-                guard !Task.isCancelled && store.canWrite && store.selected == owner else { return }
-                do { try await store.client.sign(bar,bonus:store.prefs.doubleXP); report[bar.id] = "已签到" }
-                catch { report[bar.id] = error.localizedDescription; if store.prefs.failStop { return } }
+            guard !Task.isCancelled,store.writeSession == session,store.canWrite else { return }
+            do {
+                let account = try await store.client.validated()
+                guard !Task.isCancelled,store.writeSession == session,account.id == owner,store.canWrite else { return }
+                try store.store(account,activate:false)
+                let result = try await store.client.signForums(list,options:{
+                    store.signOptions(session:session,automatic:false)
+                },beforeFirstWrite:{},progress:{ status in
+                    report.merge(status.entries) { _,new in new }
+                })
+                if result.failures > 0 { issue = "有签到未成功，请先刷新核对结果。重试只会读取关注列表。" }
+            } catch {
+                guard store.writeSession == session else { return }
+                issue = (Task.isCancelled ? "签到已停止。" : error.localizedDescription) + " 请先刷新核对结果。"
             }
         }
     }

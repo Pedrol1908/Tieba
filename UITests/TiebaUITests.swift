@@ -19,6 +19,32 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testComposerPhotosEmotesAndGuestGuard() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "composer"
+        app.launch()
+        let send = element(app,"composer.send")
+        let quality = element(app,"composer.original")
+        let second = element(app,"composer.remove.1")
+        XCTAssertTrue(second.waitForExistence(timeout:35))
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled)
+        tap(quality)
+        XCTAssertTrue(element(app,"composer.reencoded").waitForExistence(timeout:10))
+        tap(second)
+        XCTAssertTrue(second.waitForNonExistence(timeout:10))
+        tap(element(app,"composer.remove.0"))
+        XCTAssertTrue(quality.waitForNonExistence(timeout:10))
+        tap(element(app,"composer.emotes"))
+        tap(element(app,"emote.image_emoticon1"))
+        let typed = app.textViews.matching(NSPredicate(format:"value CONTAINS %@", "#(呵呵)")).firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout:12))
+        XCTAssertFalse(send.isEnabled)
+        tap(element(app,"composer.close"))
+        XCTAssertTrue(send.waitForNonExistence(timeout:10))
+    }
     func testThreadReturnsToForumTab() {
         let app = launch()
         tap(app.tabBars.buttons["进吧"])
