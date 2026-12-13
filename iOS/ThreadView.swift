@@ -138,6 +138,7 @@ struct ThreadView:View {
     @ViewBuilder func header(_ s:Story) -> some View {
         VStack(alignment:.leading,spacing:12) {
             Text(s.title).font(.system(size:23*store.prefs.fontScale,weight:.bold)).textSelection(.enabled)
+                .accessibilityIdentifier("thread.title")
             HStack {
                 if !s.bar.isEmpty { Button(s.bar.barLabel) { store.path.append(.bar(s.bar)) } }
                 Spacer()

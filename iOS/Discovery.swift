@@ -159,7 +159,7 @@ struct LookupView:View {
                 Button(action:lookup) { Label("查询资料",systemImage:"magnifyingglass").font(.headline).frame(maxWidth:.infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large).disabled(input.clean.isEmpty)
                 if !failure.isEmpty { Text(failure).foregroundStyle(.red).font(.footnote) }
-                Button("用昵称搜索") { store.path.append(.nickname(input.clean)) }
+                Button("用昵称搜索") { store.path.append(.nickname(input.clean)) }.accessibilityIdentifier("lookup.nickname")
             }.frame(maxWidth:520).padding(24).frame(maxWidth:.infinity)
         }.background(Color(.systemGroupedBackground))
     }
@@ -229,6 +229,7 @@ struct ForumHub:View {
     }
     func barLink(_ name:String,_ icon:String) -> some View {
         NavigationLink(value:Route.bar(name)) { Label(name.barLabel,systemImage:icon) }
+            .accessibilityIdentifier("forum.open." + name)
     }
     func go() {
         guard !name.clean.isEmpty else { return }

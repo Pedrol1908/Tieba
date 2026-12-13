@@ -69,6 +69,7 @@ struct Strip: View {
                             Capsule().fill(index == i ? Color.accentColor : .clear).frame(width:22,height:3)
                         }.padding(.top,9)
                     }.accessibilityAddTraits(index == i ? .isSelected : [])
+                    .accessibilityIdentifier("strip." + titles[i])
                 }
             }.padding(.horizontal,18)
         }.scrollIndicators(.hidden)
@@ -148,14 +149,15 @@ struct RemoteImage: View {
     @EnvironmentObject var store:Store
     @State private var loaded:UIImage?
     @State private var failed = false
+    private var requested:URL? { store.showPhotos ? url : nil }
     var body: some View {
         Color(.tertiarySystemFill).overlay {
             if let loaded { Image(uiImage:loaded).resizable().scaledToFill() }
-            else if failed || url == nil || icon != "photo" { Image(systemName:icon).foregroundStyle(.secondary) }
+            else if failed || requested == nil || icon != "photo" { Image(systemName:icon).foregroundStyle(.secondary) }
             else { ProgressView().controlSize(.small) }
-        }.clipped().brightness(scheme == .dark && store.prefs.darkenImages ? -0.14 : 0).task(id:url) {
+        }.clipped().brightness(scheme == .dark && store.prefs.darkenImages ? -0.14 : 0).task(id:requested) {
             loaded = nil; failed = false
-            guard let url else { return }
+            guard let url = requested else { return }
             do {
                 let image = try await Pictures.image(url,size:size)
                 try Task.checkCancellation()
@@ -183,14 +185,22 @@ struct PhotoGrid: View {
     var links:[String]
     var maximum = 3
     var context:GalleryContext?
+    var previews:[String:String] = [:]
+    @EnvironmentObject private var store:Store
     @State private var selection:GallerySelection?
     var body: some View {
         let n = min(links.count,maximum)
-        if n > 0 {
+        if n > 0 && !store.showPhotos {
+            Button("查看 \(links.count) 张图片",systemImage:"photo.on.rectangle") {
+                selection = GallerySelection(links:links,index:0,context:context)
+            }.buttonStyle(.borderless)
+            .fullScreenCover(item:$selection) { selection in GalleryView(selection:selection) }
+        } else if n > 0 {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:min(n,3)),spacing:4) {
                 ForEach(0..<n,id:\.self) { i in
                     Button { selection = GallerySelection(links:links,index:i,context:context) } label: {
-                        RemoteImage(url:links[i].secureURL,size:n == 1 ? 1050 : 512)
+                        let source = store.preferOriginal ? links[i] : (previews[links[i]] ?? links[i])
+                        RemoteImage(url:source.secureURL,size:n == 1 ? 1050 : 512)
                             .aspectRatio(n == 1 ? 1.8 : 1,contentMode:.fit)
                             .overlay(alignment:.bottomTrailing) {
                                 if i == n-1 && links.count > n {
@@ -264,14 +274,14 @@ struct GalleryView: View {
     @State private var result = ""
     @State private var saving = false
     init(selection:GallerySelection) {
-        let photos = GalleryAlbum(links:selection.links)
+        let photos = GalleryAlbum(links:selection.links,postID:selection.context?.postID ?? "")
         _album = State(initialValue:photos)
-        _focus = State(initialValue:photos.photos.first(where:{ $0.position == selection.index+1 })?.id ?? photos.photos.first?.id ?? "")
+        _focus = State(initialValue:photos.photos.first(where:{ $0.position == selection.index+1 })?.key ?? photos.photos.first?.key ?? "")
         context = selection.context
     }
-    private var current:GalleryPhoto? { album.photos.first(where:{ $0.id == focus }) }
+    private var current:GalleryPhoto? { album.photos.first(where:{ $0.key == focus }) }
     private func displayed(_ photo:GalleryPhoto) -> URL {
-        originals.contains(photo.id) ? photo.original : (photo.preview ?? photo.original)
+        store.preferOriginal || originals.contains(photo.id) ? photo.original : (photo.preview ?? photo.original)
     }
     var body: some View {
         ZStack {
@@ -279,8 +289,8 @@ struct GalleryView: View {
             if album.photos.isEmpty { Text("没有可用的图片").foregroundStyle(.secondary) }
             else {
                 TabView(selection:$focus) {
-                    ForEach(album.photos) { photo in
-                        FullPhoto(url:displayed(photo)).id(displayed(photo)).tag(photo.id)
+                    ForEach(album.photos,id:\.key) { photo in
+                        FullPhoto(url:displayed(photo)).id(photo.key + displayed(photo).absoluteString).tag(photo.key)
                             .onLongPressGesture { save(photo.original) }
                     }
                 }.tabViewStyle(.page(indexDisplayMode:.never))
@@ -313,7 +323,7 @@ struct GalleryView: View {
                     if failed {
                         Button("重新加载图集",systemImage:"arrow.clockwise") { retry += 1 }
                     }
-                    if current.preview != nil && !originals.contains(current.id) {
+                    if current.preview != nil && !store.preferOriginal && !originals.contains(current.id) {
                         Button("查看原图") { originals.insert(current.id) }
                     }
                     if let context, current.postID.number > 0 {
@@ -340,14 +350,14 @@ struct GalleryView: View {
             let page = try await store.client.photoPage(context,anchor:anchor,previous:previous,
                 initial:!album.remote,filters:store.prefs.blacklist)
             try Task.checkCancellation()
-            guard focus == anchor.id, owner == store.selected else { return }
+            guard focus == anchor.key, owner == store.selected else { return }
             let initial = !album.remote
             album.merge(page,anchor:anchor,previous:previous)
             if initial, let start = album.photos.first, album.needsPrevious(anchor) {
                 let earlier = try await store.client.photoPage(context,anchor:start,
                     previous:true,initial:false,filters:store.prefs.blacklist)
                 try Task.checkCancellation()
-                guard focus == anchor.id, owner == store.selected else { return }
+                guard focus == anchor.key, owner == store.selected else { return }
                 album.merge(earlier,anchor:start,previous:true)
             }
         } catch { if !Task.isCancelled { failed = true } }

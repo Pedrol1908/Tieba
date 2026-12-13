@@ -27,6 +27,19 @@ if [[ $1 == install ]]; then
   xcrun simctl install "$device" "$app"
   exit 0
 fi
+if [[ $1 == interactions ]]; then
+  xcodebuild -project Tieba.xcodeproj -scheme Tieba -configuration Debug \
+    -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/sim \
+    -parallel-testing-enabled NO -resultBundlePath build/Navigation.xcresult \
+    -only-testing:TiebaUITests -quiet test
+  xcrun xcresulttool get test-results summary --path build/Navigation.xcresult | tee build/interactions.json
+  python3 - <<'PY'
+import json
+r=json.load(open('build/interactions.json'))
+assert r['passedTests'] >= 2 and r['failedTests'] == 0
+PY
+  exit 0
+fi
 xcrun swiftc Tools/ScreenCheck.swift -o build/check-screen
 screens=(home forum thread nested lookup settings theme icons palette emotes search gallery)
 for screen in "${screens[@]}"; do

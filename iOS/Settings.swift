@@ -48,12 +48,21 @@ struct SettingsView:View {
                 Toggle("深色模式压暗图片",isOn:$store.prefs.darkenImages)
                 Toggle("自动加载下一页",isOn:$store.prefs.autoLoad)
                 Toggle("返回上次阅读位置",isOn:$store.prefs.resume)
+                Picker("吧内悬浮按钮",selection:Binding(get:{ store.prefs.forumAction ?? .post },set:{ store.prefs.forumAction = $0 })) {
+                    ForEach(ForumAction.allCases,id:\.self) { action in Text(action.label).tag(action) }
+                }
                 Toggle("默认只看楼主",isOn:$store.prefs.lz)
                 Toggle("默认倒序",isOn:$store.prefs.descending)
                 Toggle("显示 IP 属地",isOn:$store.prefs.showIP)
                 Toggle("显示吧等级",isOn:$store.prefs.showLevel)
                 Toggle("显示图片预览",isOn:$store.prefs.showPictures)
                 if store.prefs.showPictures {
+                    Picker("图片加载方式",selection:Binding(get:{ store.imageMode },set:{ store.prefs.imageLoadMode = $0 })) {
+                        ForEach(ImageLoadMode.allCases,id:\.self) { mode in Text(mode.label).tag(mode) }
+                    }
+                    Text("智能省流量在普通 Wi-Fi 下优先原图，其他网络优先预览图。智能无图仅在普通 Wi-Fi 下自动加载。无图时仍可轻点查看。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("收起帖子列表中的图片和视频",isOn:Binding(get:{ store.prefs.collapseMedia ?? false },set:{ store.prefs.collapseMedia = $0 }))
                     Picker("列表预览图数量",selection:$store.prefs.thumbnails) {
                         Text("1 张").tag(1); Text("3 张").tag(3); Text("6 张").tag(6); Text("9 张").tag(9)
                     }
@@ -115,6 +124,7 @@ struct NavigationSettings:View {
                 Toggle("进吧显示最近访问",isOn:$store.prefs.showRecent)
                 Toggle("显示热帖",isOn:$store.prefs.showHot)
                 Toggle("显示关注动态",isOn:$store.prefs.showFollowing)
+                Toggle("在首页显示查人",isOn:Binding(get:{ store.prefs.showHomeLookup ?? true },set:{ store.prefs.showHomeLookup = $0 }))
                 Picker("启动时打开",selection:Binding(get:{ store.prefs.homepage.resolved(in:store.tabs) },set:{ store.prefs.homepage = $0 })) {
                     ForEach(store.tabs) { tab in Text(tab.rawValue).tag(tab) }
                 }
@@ -125,14 +135,23 @@ struct NavigationSettings:View {
                 }.onMove { store.prefs.tabs.move(fromOffsets:$0,toOffset:$1) }
             }
             Section("可选入口") {
-                ForEach([SectionTab.forums,.lookup,.messages]) { item in
-                    Toggle(item.rawValue,isOn:Binding(get:{ store.prefs.tabs.contains(item) },set:{ on in
-                        store.prefs.tabs.removeAll { $0 == item }
-                        if on { store.prefs.tabs.insert(item,at:max(0,store.prefs.tabs.count-1)) }
-                        else if store.prefs.homepage == item { store.prefs.homepage = .home }
+                ForEach(store.prefs.tabs) { item in
+                    Toggle(item.rawValue,isOn:Binding(get:{ !(store.prefs.hiddenTabs ?? []).contains(item) },set:{ on in
+                        var hidden = store.prefs.hiddenTabs ?? []
+                        hidden.removeAll { $0 == item }
+                        if !on { hidden.append(item) }
+                        store.prefs.hiddenTabs = hidden
+                        if !on && store.prefs.homepage == item { store.prefs.homepage = SectionTab.home.resolved(in:store.tabs) }
                     }))
                 }
-                Button("恢复默认导航") { store.prefs.tabs = SectionTab.allCases; store.prefs.homepage = .home }
+                if store.tabs.count == 1 {
+                    Text("仅有一个可用页面时收起底栏。全部隐藏时保留首页，右上角仍可进入设置。").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("恢复默认导航") {
+                    store.prefs.tabs = SectionTab.allCases; store.prefs.hiddenTabs = []; store.prefs.homepage = .home
+                    store.prefs.showHomeLookup = true; store.prefs.showRecommended = true
+                    store.prefs.showFollowing = true; store.prefs.showHot = true
+                }
             }
         }.environment(\.editMode,.constant(.active)).navigationTitle("导航")
     }

@@ -28,11 +28,16 @@ import Foundation
             let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
             await check("Photo gallery") {
-                guard let context = GalleryContext(thread.story),
-                      let photo = GalleryAlbum(links:thread.comments.flatMap { $0.body.map(\.image) }).photos.first else { return 0 }
+                guard let post = thread.comments.first(where:{ $0.body.contains(where:{ $0.image.secureURL != nil }) }),
+                      let context = GalleryContext(thread.story,postID:post.id) else { return 0 }
+                var album = GalleryAlbum(links:post.body.map(\.image).filter { !$0.isEmpty },postID:post.id)
+                guard let photo = album.photos.first else { return 0 }
                 let gallery = try await guest.photoPage(context,anchor:photo,previous:false,initial:true)
-                print("GALLERY total",gallery.total,"received",gallery.list.count)
-                return gallery.list.contains(where:{ $0.id == photo.id }) ? gallery.list.count : 0
+                print("GALLERY total",gallery.total,"positions",gallery.list.count,"files",Set(gallery.list.map(\.id)).count)
+                guard album.merge(gallery,anchor:photo,previous:false),
+                      Set(album.photos.map(\.key)).count == album.photos.count,
+                      album.photos.first(where:{ $0.key == photo.key })?.postID == post.id else { return 0 }
+                return album.photos.count
             }
             if let post = thread.comments.first(where: { $0.count > 0 }) {
                 await check("PbFloor") {

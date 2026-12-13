@@ -40,6 +40,29 @@ func testGallery() throws {
     precondition(album.photos.map(\.position) == [1,2,3,4] && album.reachedStart)
     let last = album.photos.last!
     precondition(!album.merge(make([4,5,6]),anchor:last,previous:false) && album.reachedEnd)
+    // The same file can occur in different posts and twice within one reply.
+    func copies(_ positions:[Int]) -> PhotoPage {
+        let rows:[Object] = positions.map { n in
+            ["overall_index":n,"img":["original":["id":"picture2","original_src":local]],
+             "post_id":n < 3 ? 100+n : 103]
+        }
+        return PhotoPage(Node(["pic_amount":4,"pic_list":rows]),filters:FilterRules())
+    }
+    let repeated = copies([2,2,3,4])
+    precondition(repeated.list.map(\.position) == [2,3,4])
+    var selected = GalleryAlbum(links:[local,local],postID:"103")
+    let late = selected.photos[1]
+    precondition(late.id == "picture2" && selected.photos[0].key != late.key)
+    precondition(selected.merge(repeated,anchor:late,previous:false))
+    precondition(selected.photos[2].key == late.key && selected.photos[2].position == 4)
+    let leading = selected.photos[0]
+    precondition(selected.merge(copies([1,2]),anchor:leading,previous:true))
+    precondition(selected.photos.map(\.postID) == ["101","102","103","103"])
+    precondition(Set(selected.photos.map(\.key)).count == 4 && selected.photos.last?.key == late.key)
+    var other = GalleryAlbum(links:[local],postID:"900")
+    let otherAnchor = other.photos[0]
+    precondition(!other.merge(repeated,anchor:otherAnchor,previous:false) && !other.remote)
+    print("PASS: repeated image IDs retain their posts, positions and selection across page boundaries")
     let link = try Client.reportPage(Node(["data":["url":"https://tieba.baidu.com/report"]]))
     precondition(link.host == "tieba.baidu.com")
     for bad in ["https://baidu.com.example.org/r","https://user@tieba.baidu.com/r","file:///tmp/r","https://tieba.baidu.com:8080/"] {

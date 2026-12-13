@@ -63,7 +63,54 @@ enum SectionTab: String, Codable, CaseIterable, Identifiable {
         if !list.contains(.me) { list.append(.me) }
         return list
     }
-    func resolved(in tabs:[SectionTab]) -> SectionTab { tabs.contains(self) ? self : .home }
+    static func pages(order:[SectionTab],hidden:[SectionTab],signedIn:Bool) -> [SectionTab] {
+        let enabled = (order + allCases).unique().filter { !hidden.contains($0) && (signedIn || $0 != .messages) }
+        return enabled.isEmpty ? [.home] : enabled
+    }
+    func resolved(in tabs:[SectionTab]) -> SectionTab {
+        if tabs.contains(self) { return self }
+        return tabs.contains(.home) ? .home : (tabs.first ?? .home)
+    }
+}
+
+enum HomeSection:String,Hashable {
+    case recommended = "推荐", topics = "热榜", following = "关注", lookup = "查人", hot = "热帖"
+    static func pages(recommended:Bool,hot:Bool,following:Bool,lookup:Bool,signedIn:Bool) -> [Self] {
+        var list:[Self] = recommended ? [.recommended,.topics] : [.topics]
+        if signedIn && following { list.append(.following) }
+        if lookup { list.append(.lookup) }
+        if hot { list.append(.hot) }
+        return list
+    }
+}
+enum ForumAction:String,Codable,CaseIterable {
+    case post, refresh, backToTop, hide
+    var label:String {
+        switch self {
+        case .post: "发帖"
+        case .refresh: "刷新"
+        case .backToTop: "回到顶部"
+        case .hide: "隐藏"
+        }
+    }
+}
+
+enum ImageLoadMode:Int,Codable,CaseIterable {
+    case automatic, wifiOnly, original, manual
+    var label:String {
+        switch self {
+        case .automatic: "智能省流量"
+        case .wifiOnly: "智能无图"
+        case .original: "始终高质量"
+        case .manual: "始终无图"
+        }
+    }
+    func automaticLoad(wifi:Bool) -> Bool {
+        self != .manual && (self != .wifiOnly || wifi)
+    }
+    func preferOriginal(wifi:Bool) -> Bool {
+        self == .original || (self == .automatic && wifi)
+    }
 }
 
 enum EntryPoint:Equatable {
@@ -230,11 +277,13 @@ struct Emote: Decodable,Identifiable {
 
 struct Segment: Hashable {
     var text = "", image = "", link = "", voice = "", uid = "", emote = "", label = ""
+    var preview = ""
     init(_ n: Node) {
         let kind = n["type"].int
         text = n.text("text","content").or(n.value)
         if kind == 3 || kind == 20 || !n["originSrc"].value.isEmpty {
             image = n.text("originSrc","bigCdnSrc","bigSrc","cdnSrc","src","originPic","bigPic").or(n["memeInfo"].text("picUrl","pic_url","url","thumbnail"))
+            preview = n.text("cdnSrc","bigCdnSrc","bigSrc","src","bigPic").or(n["memeInfo"].text("thumbnail"))
             if !image.isEmpty { text = "" }
         } else if kind == 2 {
             emote = Emote.key(text)
@@ -262,6 +311,7 @@ struct Story: Identifiable {
     var reasons:[DislikeReason] = []
     var tid = "", pid = "", fid = "", bar = "", title = "", detail = "", video = "", cover = ""
     var author = Member(), pictures: [String] = []
+    var previews = [String:String]()
     var replies = 0, likes = 0, views = 0, time = 0
     var pinned = false, good = false, liked = false, collected = false, isReply = false
     var ballot: Ballot?
@@ -300,8 +350,20 @@ struct Story: Identifiable {
             author = who.present ? embedded : Member(n)
             author.id = key.number > 0 ? key : embedded.id
         }
-        pictures = n["media"].list.compactMap { $0.text("originPic","bigPic","big_pic","srcPic","src","small_pic","small_Pic").secureURL?.absoluteString }
-        if pictures.isEmpty { pictures = segments.compactMap { $0.image.secureURL?.absoluteString } }
+        for media in n["media"].list {
+            if let link = media.text("originPic","bigPic","big_pic","srcPic","src","small_pic","small_Pic").secureURL?.absoluteString {
+                pictures.append(link)
+                previews[link] = media.text("srcPic","small_pic","small_Pic","bigPic","big_pic").secureURL?.absoluteString
+            }
+        }
+        if pictures.isEmpty {
+            for part in segments {
+                if let link = part.image.secureURL?.absoluteString {
+                    pictures.append(link)
+                    previews[link] = part.preview.secureURL?.absoluteString
+                }
+            }
+        }
         let movie = n["videoInfo"].present ? n["videoInfo"] : n["video_info"]
         video = movie.text("videoUrl","video_url")
         cover = movie.text("thumbnailUrl","thumbnail_url").or(n.text("tShareImg"))

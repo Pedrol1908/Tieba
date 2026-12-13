@@ -1,12 +1,13 @@
 import Foundation
 
 struct GalleryContext {
-    let tid, fid, name:String
+    let tid, fid, name, postID:String
     let fromList, authorOnly:Bool
-    init?(_ story:Story,fromList:Bool = false,authorOnly:Bool = false) {
+    init?(_ story:Story,fromList:Bool = false,authorOnly:Bool = false,postID:String = "") {
         guard story.tid.number > 0, story.fid.number > 0, !story.bar.isEmpty else { return nil }
         tid = story.tid; fid = story.fid; name = story.bar
         self.fromList = fromList; self.authorOnly = authorOnly
+        self.postID = postID
     }
     func params(_ photo:GalleryPhoto,previous:Bool,initial:Bool = false) -> [String:String] {
         ["forum_id":fid,"kw":name,"tid":tid,"pic_id":photo.id,
@@ -17,12 +18,18 @@ struct GalleryContext {
     }
 }
 
-struct GalleryPhoto:Identifiable {
+struct GalleryPhoto {
+    // id is the server's file ID. Several floors can embed the same file.
     let id:String
     let position:Int
     let original:URL
     var preview:URL?
     var postID = ""
+    var localPosition:Int?
+    var key:String {
+        if let localPosition { return "local:\(localPosition)" }
+        return "thread:\(position):\(postID):\(id)"
+    }
     static func validID(_ id:String) -> Bool {
         (8...128).contains(id.utf8.count) && id.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45
@@ -52,8 +59,9 @@ struct PhotoPage {
     let list:[GalleryPhoto]
     let total:Int
     init(_ data:Node,filters:FilterRules) {
+        var positions = Set<Int>()
         list = data["pic_list"].list.compactMap { GalleryPhoto.read($0,filters:filters) }
-            .unique().sorted { $0.position < $1.position }
+            .filter { positions.insert($0.position).inserted }.sorted { $0.position < $1.position }
         total = max(data["pic_amount"].int,list.last?.position ?? 0)
     }
 }
@@ -64,37 +72,43 @@ struct GalleryAlbum {
     private(set) var remote = false
     private(set) var reachedStart = false
     private(set) var reachedEnd = false
-    init(links:[String]) {
-        var used = Set<String>()
+    init(links:[String],postID:String = "") {
         photos = links.enumerated().compactMap { index,link -> GalleryPhoto? in
             guard let url = link.secureURL else { return nil }
-            var key = GalleryPhoto.localID(url) ?? "local:\(index)"
-            if !used.insert(key).inserted { key = "local:\(index)" }
-            return GalleryPhoto(id:key,position:index+1,original:url)
+            return GalleryPhoto(id:GalleryPhoto.localID(url) ?? "",position:index+1,original:url,
+                                postID:postID,localPosition:index+1)
         }
         total = links.count
     }
     func needsPrevious(_ photo:GalleryPhoto) -> Bool {
-        remote && photo.id == photos.first?.id && !reachedStart
+        remote && photo.key == photos.first?.key && !reachedStart
     }
     func needsNext(_ photo:GalleryPhoto) -> Bool {
-        remote && photo.id == photos.last?.id && !reachedEnd
+        remote && photo.key == photos.last?.key && !reachedEnd
     }
     // Keep the current tag stable during prepends and never replace a local
     // gallery with unrelated images when the server cannot find the anchor.
     @discardableResult
     mutating func merge(_ page:PhotoPage,anchor:GalleryPhoto,previous:Bool) -> Bool {
         if !remote {
-            guard page.list.contains(where:{ $0.id == anchor.id }) else { return false }
+            guard let source = photos.first(where:{ $0.key == anchor.key && $0.id == anchor.id }) else { return false }
+            let matches = page.list.indices.filter { page.list[$0].id == anchor.id }
+            let onPost = matches.filter { page.list[$0].postID == anchor.postID }
+            let candidates = anchor.postID.number > 0 ? onPost : matches
+            let occurrence = photos.prefix { $0.key != source.key }.filter { $0.id == source.id }.count
+            guard candidates.indices.contains(occurrence) else { return false }
+            let selected = candidates[occurrence]
             photos = page.list
+            photos[selected].localPosition = source.localPosition
             remote = true
         } else {
             // The first tap can be item 1 in a reply but item 27 in the thread.
             // Re-resolve the ID in the current album before comparing global positions.
-            guard let pivot = photos.first(where:{ $0.id == anchor.id }) else { return false }
+            guard let pivot = photos.first(where:{ $0.key == anchor.key && $0.id == anchor.id }) else { return false }
             let more = page.list.filter { previous ? $0.position < pivot.position : $0.position > pivot.position }
             let before = photos.count
-            photos = (photos + more).unique().sorted { $0.position < $1.position }
+            var positions = Set(photos.map(\.position))
+            photos = (photos + more.filter { positions.insert($0.position).inserted }).sorted { $0.position < $1.position }
             if photos.count == before {
                 if previous { reachedStart = true } else { reachedEnd = true }
                 return false

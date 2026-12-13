@@ -1,12 +1,13 @@
 import SwiftUI
 import Combine
 import Security
+import Network
 
 enum Route: Hashable {
     case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
     case nested(String,String,String), nickname(String), inbox(Int), theme, palette, icons
-    case forumDetails(Bar), edit, drafts, about
+    case forumDetails(Bar), edit, drafts, about, myPage
 }
 struct Preferences: Codable {
     var safe = true, mirror = false, history = true, saveSearch = true, warn = false
@@ -14,6 +15,11 @@ struct Preferences: Codable {
     var showPictures = true, thumbnails = 3, original = false, showIP = true, showLevel = true
     var compact = false, autoLoad = true, resume = true, descending = false, lz = false
     var showHot = true, showFollowing = true, homepage = SectionTab.home, tabs = SectionTab.allCases
+    var hiddenTabs:[SectionTab]?
+    var showHomeLookup:Bool?
+    var forumAction:ForumAction?
+    var imageLoadMode:ImageLoadMode?
+    var collapseMedia:Bool?
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
     var blacklist = FilterRules()
     var tail = "", useTail = false, rememberDrafts = true
@@ -79,6 +85,8 @@ enum Local {
     @Published private(set) var accounts = Keychain.read()
     @Published private(set) var selected = UserDefaults.standard.string(forKey:"selectedID") ?? ""
     @Published var tab = SectionTab.home
+    @Published var homeSection = HomeSection.recommended
+    @Published var homeRefresh = 0
     @Published var login = false
     @Published var draft: Draft?
     @Published var alert = ""
@@ -89,20 +97,42 @@ enum Local {
     @Published var checkingSession = false
     @Published var sessionNote = ""
     @Published var manualSigning = false
+    @Published private(set) var wifi = false
+    private let network = NWPathMonitor()
+    var imageMode:ImageLoadMode { prefs.imageLoadMode ?? .automatic }
+    var showPhotos:Bool { prefs.showPictures && imageMode.automaticLoad(wifi:wifi) }
+    var preferOriginal:Bool { imageMode.preferOriginal(wifi:wifi) }
     let cuid: String
     var account: Account? { accounts.first { $0.id == selected } }
     var client: Client { Client(account:account,safe:prefs.safe,useMirror:prefs.mirror,cuid:cuid) }
     var canWrite: Bool { account != nil && !prefs.safe }
     var tabs: [SectionTab] {
-        SectionTab.visible(prefs.tabs,signedIn:account != nil)
+        SectionTab.pages(order:prefs.tabs,hidden:prefs.hiddenTabs ?? [],signedIn:account != nil)
+    }
+    var homePages:[HomeSection] {
+        HomeSection.pages(recommended:prefs.showRecommended,hot:prefs.showHot,following:prefs.showFollowing,
+                          lookup:prefs.showHomeLookup ?? true,signedIn:account != nil)
     }
     init() {
         let id = UserDefaults.standard.string(forKey:"installation") ?? (UUID().uuidString.replacingOccurrences(of:"-",with:"")+"|0")
         cuid = id
         UserDefaults.standard.set(id,forKey:"installation")
-        prefs.tabs = SectionTab.visible(prefs.tabs,signedIn:true)
+        // Build 20 stored the visible tabs only. Keep their order and hidden state.
+        if prefs.hiddenTabs == nil {
+            let visible = SectionTab.visible(prefs.tabs,signedIn:true)
+            prefs.hiddenTabs = SectionTab.allCases.filter { !visible.contains($0) }
+        }
+        prefs.tabs = (prefs.tabs + SectionTab.allCases).unique()
         tab = prefs.homepage.resolved(in:tabs)
+        homeSection = homePages.first ?? .topics
+        network.pathUpdateHandler = { [weak self] path in
+            let unmetered = path.status == .satisfied && !path.isConstrained && !path.isExpensive &&
+                (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            Task { @MainActor in self?.wifi = unmetered }
+        }
+        network.start(queue:DispatchQueue(label:"io.github.pedrol1908.tieba.path"))
     }
+    deinit { network.cancel() }
     func switchTo(_ id:String) {
         if selected != id {
             var days = prefs.previousSignDays ?? [:]
@@ -115,7 +145,8 @@ enum Local {
         UserDefaults.standard.set(id,forKey:"selectedID")
         unread = 0
         path = []
-        tab = .me
+        tab = SectionTab.me.resolved(in:tabs)
+        homeSection = homePages.first ?? .topics
         revision += 1
         scheduleRefresh()
     }
@@ -234,7 +265,10 @@ struct RootView: View {
     #endif
     var body: some View {
         NavigationStack(path:$store.path) {
-            TabView(selection:$store.tab) {
+            TabView(selection:Binding(get:{ store.tab.resolved(in:store.tabs) },set:{ next in
+                if next == .home && store.tab == .home && store.path.isEmpty { store.homeRefresh += 1 }
+                store.tab = next
+            })) {
                 ForEach(store.tabs) { entry in
                     Tab(entry.rawValue,systemImage:entry.icon,value:entry) {
                         root(entry).id(store.selected + entry.rawValue)
@@ -242,12 +276,16 @@ struct RootView: View {
                 }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
+            .toolbar(store.tabs.count == 1 ? .hidden : .automatic,for:.tabBar)
             .navigationTitle(store.tab == .home ? "贴吧 Lite" : store.tab.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(store.prefs.tintedBar ? store.prefs.accent.opacity(0.14) : Color.clear, for:.navigationBar)
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
-                    Button { store.tab = .me } label: { Avatar(portrait:store.account?.portrait ?? "",size:31) }
+                    Button {
+                        if store.tabs.contains(.me) { store.tab = .me }
+                        else { store.path.append(.myPage) }
+                    } label: { Avatar(portrait:store.account?.portrait ?? "",size:31) }
                         .accessibilityLabel("我的贴吧")
                 }
                 ToolbarItemGroup(placement:.topBarTrailing) {
@@ -304,7 +342,11 @@ struct RootView: View {
             }
         }
         #endif
-        .onChange(of:store.tabs) { _,tabs in if !tabs.contains(store.tab) { store.tab = .home } }
+        .onChange(of:store.tabs) { _,tabs in if !tabs.contains(store.tab) { store.tab = store.prefs.homepage.resolved(in:tabs) } }
+        .onChange(of:store.prefs.homepage) { _,page in store.tab = page.resolved(in:store.tabs) }
+        .onChange(of:store.homePages) { _,pages in
+            if !pages.contains(store.homeSection) { store.homeSection = pages.first ?? .topics }
+        }
     }
     @ViewBuilder func root(_ tab: SectionTab) -> some View {
         switch tab {
@@ -343,6 +385,7 @@ struct RootView: View {
         case .edit: EditView()
         case .drafts: DraftsView()
         case .about: AboutView()
+        case .myPage: MyView().navigationTitle("我的贴吧")
         }
     }
 }

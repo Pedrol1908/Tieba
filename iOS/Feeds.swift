@@ -2,28 +2,41 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var store:Store
-    @State private var index = 0
-    var options: [(String,Feed)] {
-        var values:[(String,Feed)] = store.prefs.showRecommended ? [("推荐",.recommended)] : []
-        if store.account != nil && store.prefs.showFollowing { values.append(("关注",.following)) }
-        if store.prefs.showHot || values.isEmpty { values.append(("热帖",.hot("1"))) }
-        return values
+    @State private var visited = Set<HomeSection>()
+    private var sectionIndex:Binding<Int> {
+        Binding(get:{ store.homePages.firstIndex(of:store.homeSection) ?? 0 },set:{ index in
+            guard store.homePages.indices.contains(index) else { return }
+            let next = store.homePages[index]
+            if store.homeSection == next { store.homeRefresh += 1 }
+            else { store.homeSection = next }
+        })
     }
     var body: some View {
         VStack(spacing:0) {
-            HStack {
-                Strip(titles:options.map { $0.0 },index:$index)
-                Button("热榜",systemImage:"flame.fill") { store.path.append(.topics) }
-                    .font(.subheadline.bold()).foregroundStyle(.orange).padding(.trailing,18)
-            }
-            .padding(.bottom,6)
-            let feed = options[min(index,options.count-1)].1
-            FeedView(feed:feed).id(feed).overlay(alignment:.bottomTrailing) {
-                if store.prefs.refreshButton {
-                    Button("刷新",systemImage:"arrow.clockwise") { store.revision += 1 }
-                        .labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).padding()
+            Strip(titles:store.homePages.map(\.rawValue),index:sectionIndex).padding(.bottom,6)
+            TabView(selection:$store.homeSection) {
+                ForEach(store.homePages,id:\.self) { page in
+                    ZStack {
+                        if page == store.homeSection || visited.contains(page) { content(page) }
+                        else { Color.clear }
+                    }.tag(page)
                 }
+            }.tabViewStyle(.page(indexDisplayMode:.never))
+            .onChange(of:store.homeSection,initial:true) { _,page in visited.insert(page) }
+        }.overlay(alignment:.bottomTrailing) {
+            if store.prefs.refreshButton && store.homeSection != .lookup {
+                Button("刷新",systemImage:"arrow.clockwise") { store.homeRefresh += 1 }
+                    .labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large).padding()
             }
+        }
+    }
+    @ViewBuilder private func content(_ section:HomeSection) -> some View {
+        switch section {
+        case .recommended: FeedView(feed:.recommended,section:section)
+        case .topics: TopicsView(embedded:true)
+        case .hot: FeedView(feed:.hot("1"),section:section)
+        case .following: FeedView(feed:.following,section:section)
+        case .lookup: LookupView()
         }
     }
 }
@@ -132,6 +145,7 @@ struct FeedView: View {
     let feed:Feed
     var header:Bar?
     var onBatch:((Batch)->Void)?
+    var section:HomeSection?
     @EnvironmentObject var store:Store
     @State private var rows:[Story] = []
     @State private var feedback:Story?
@@ -146,6 +160,8 @@ struct FeedView: View {
     @State private var hotCode = ""
     @State private var count = 0
     @State private var following:Set<String>?
+    @State private var lastRevision:Int?
+    @State private var position = ScrollPosition(edge:.top)
     var isHome: Bool {
         switch feed { case .recommended,.following,.hot: true; default:false }
     }
@@ -205,11 +221,38 @@ struct FeedView: View {
             }.frame(maxWidth:980).padding(.vertical,10).frame(maxWidth:.infinity)
         }
         .background { ReadingBackground() }
+        .scrollPosition($position)
+        .overlay(alignment:.bottomTrailing) {
+            if let header { forumButton(header) }
+        }
         .refreshable { await fetch(true) }
         .sheet(item:$feedback) { story in
             FeedbackView(story:story) { rows.removeAll { $0.id == story.id } }
         }
-        .task(id:store.revision) { if rows.isEmpty || store.revision > 0 { await fetch(true) } }
+        .task(id:store.revision) { if lastRevision != store.revision { await fetch(true) } }
+        .onChange(of:store.homeRefresh) { _,_ in
+            guard section == store.homeSection else { return }
+            refreshAtTop()
+        }
+    }
+    private func refreshAtTop() {
+        position.scrollTo(edge:.top)
+        Task { await fetch(true) }
+    }
+    @ViewBuilder private func forumButton(_ forum:Bar) -> some View {
+        let action = store.prefs.forumAction ?? .post
+        if action != .hide && (action != .post || store.canWrite) {
+            let symbol = action == .refresh ? "arrow.clockwise" : (action == .post ? "square.and.pencil" : "arrow.up.to.line")
+            Button(action.label,systemImage:symbol) {
+                switch action {
+                case .post: store.compose(Draft(fid:forum.id,bar:forum.name))
+                case .refresh: refreshAtTop()
+                case .backToTop: withAnimation { position.scrollTo(edge:.top) }
+                case .hide: break
+                }
+            }.labelStyle(.iconOnly).buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+                .controlSize(.large).padding().disabled(loading && action == .refresh)
+        }
     }
     @ViewBuilder var hotHeader: some View {
         if !hotTabs.isEmpty {
@@ -235,6 +278,7 @@ struct FeedView: View {
     }
     func fetch(_ reset:Bool) async {
         guard reset || (!loading && (cursor.hasMore || !cursor.pending.isEmpty)) else { return }
+        let revision = store.revision
         let id = UUID(); token = id; loading = true; problem = ""
         defer { if token == id { loading = false } }
         let start = reset ? Cursor() : cursor
@@ -255,6 +299,7 @@ struct FeedView: View {
             note = response.note
             if reset { topics = response.topics; hotTabs = response.tabs }
             onBatch?(response)
+            if reset { lastRevision = revision }
             started = true
             count += 1
         } catch {
@@ -347,12 +392,13 @@ struct StoryCard: View {
                             .foregroundStyle(.secondary).lineLimit(dual ? 2 : 3).multilineTextAlignment(.leading)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if store.prefs.showPictures && !store.prefs.compact {
+            }.buttonStyle(.plain).accessibilityIdentifier("story.open." + story.tid)
+            if store.prefs.showPictures && !store.prefs.compact && store.prefs.collapseMedia != true {
                 if let url = story.video.secureURL {
                     PlayerView(url:url)
                 } else if !story.pictures.isEmpty {
-                    PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails,context:GalleryContext(story,fromList:true))
+                    PhotoGrid(links:story.pictures,maximum:dual ? 1 : store.prefs.thumbnails,
+                              context:GalleryContext(story,fromList:true),previews:story.previews)
                 }
             }
             Button { openStory() } label: {
@@ -397,6 +443,8 @@ struct StoryCard: View {
 
 struct TopicsView: View {
     @EnvironmentObject var store:Store
+    var embedded = false
+    @State private var position = ScrollPosition(edge:.top)
     @State private var topics:[HotTopic] = []
     @State private var errorText = ""
     var body: some View {
@@ -410,13 +458,20 @@ struct TopicsView: View {
                             Text("\(item.count.brief) 讨论").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if store.prefs.showPictures && !item.cover.isEmpty {
+                        if store.showPhotos && !item.cover.isEmpty {
                             RemoteImage(url:item.cover.secureURL,size:200).frame(width:60,height:52).clipShape(.rect(cornerRadius:10))
                         }
                     }.padding(.vertical,4)
                 }
             }
-        }.listStyle(.plain).navigationTitle("贴吧热榜")
+        }.listStyle(.plain).navigationTitle(embedded ? "贴吧 Lite" : "贴吧热榜")
+        .scrollPosition($position)
+        .onChange(of:store.homeRefresh) { _,_ in
+            if embedded && store.homeSection == .topics {
+                position.scrollTo(edge:.top)
+                Task { await load() }
+            }
+        }
         .overlay {
             if topics.isEmpty {
                 if errorText.isEmpty { ProgressView() } else { StatusView(message:errorText,retry:{ Task { await load() } }) }

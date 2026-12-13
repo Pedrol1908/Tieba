@@ -41,7 +41,7 @@ struct CommentView: View {
             if story.collected && story.mark == post.id {
                 Label("收藏位置",systemImage:"bookmark.fill").font(.caption).foregroundStyle(.tint)
             }
-            ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly))
+            ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly,postID:post.id))
             if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
             if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) {
                 VStack(alignment:.leading,spacing:8) {
@@ -50,7 +50,9 @@ struct CommentView: View {
                             Text("\(child.author.display)  \(child.text)")
                         }.buttonStyle(.plain).font(.subheadline).multilineTextAlignment(.leading).lineLimit(3)
                         let images = child.body.map(\.image).filter { !$0.isEmpty }
-                        if !images.isEmpty && store.prefs.showPictures { PhotoGrid(links:images).frame(maxWidth:240) }
+                        if !images.isEmpty && store.prefs.showPictures {
+                            PhotoGrid(links:images,context:GalleryContext(story,authorOnly:authorOnly,postID:child.id)).frame(maxWidth:240)
+                        }
                     }
                     Button("查看 \(max(post.count,post.children.count)) 条楼中楼 ›",action:open).font(.subheadline.weight(.medium))
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
@@ -182,7 +184,7 @@ struct ContentView: View {
     @State private var gallery:GallerySelection?
     @State private var emotesLoaded = false
     @State private var browser:BrowserPage?
-    var images:[String] { parts.map(\.image).filter { $0.secureURL != nil } }
+    var photos:[Segment] { parts.filter { $0.image.secureURL != nil } }
     private var blocks:[Block] {
         var out:[Block] = [], line = AttributedString(), pic = 0
         var richLine:Text?
@@ -216,7 +218,8 @@ struct ContentView: View {
     var body:some View {
         let _ = emotesLoaded
         let items = blocks
-        let links = images
+        let images = photos
+        let links = images.map(\.image)
         VStack(alignment:.leading,spacing:9) {
             ForEach(items.indices,id:\.self) { i in
                 switch items[i] {
@@ -236,8 +239,9 @@ struct ContentView: View {
                         Button {
                             gallery = GallerySelection(links:links,index:index,context:context)
                         } label: {
-                            if store.prefs.showPictures {
-                                InlinePhoto(url:links[index].secureURL)
+                            if store.showPhotos {
+                                let preview = images[index].preview.secureURL
+                                InlinePhoto(url:store.preferOriginal ? links[index].secureURL : (preview ?? links[index].secureURL))
                             } else { Label("查看图片 \(index+1)",systemImage:"photo") }
                         }.buttonStyle(.plain)
                     }
@@ -245,7 +249,7 @@ struct ContentView: View {
                 }
             }
         }.task(id:parts) {
-            if store.prefs.showPictures && parts.contains(where:{ !$0.emote.isEmpty }) {
+            if store.showPhotos && parts.contains(where:{ !$0.emote.isEmpty }) {
                 if await Emoticons.learn(parts) { emotesLoaded.toggle() }
             }
         }.fullScreenCover(item:$gallery) { item in GalleryView(selection:item) }
@@ -311,7 +315,7 @@ struct SubPostsView:View {
                     LazyVStack(alignment:.leading,spacing:0) {
                         VStack(alignment:.leading,spacing:10) {
                             MemberRow(user:parent.author)
-                            ContentView(parts:parent.body,context:GalleryContext(story))
+                            ContentView(parts:parent.body,context:GalleryContext(story,postID:parent.id))
                         }.padding().frame(maxWidth:.infinity,alignment:.leading).background(Color(.secondarySystemBackground))
                         if missing { Text("目标回复不可见或已被屏蔽").font(.footnote).foregroundStyle(.secondary).padding() }
                         if firstPage > 1 {

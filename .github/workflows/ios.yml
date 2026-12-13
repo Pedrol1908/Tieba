@@ -55,7 +55,7 @@ jobs:
   simulator:
     if: inputs.simulator || contains(github.event.head_commit.message, '[sim]')
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 52
     steps:
       - uses: actions/checkout@v6
         with:
@@ -74,6 +74,9 @@ jobs:
       - name: Test launch
         timeout-minutes: 18
         run: bash Tools/simulator.sh launch
+      - name: Test tab restoration with real UI controls
+        timeout-minutes: 15
+        run: bash Tools/simulator.sh interactions
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -83,4 +86,6 @@ jobs:
             build/launch.txt
             build/devices.json
             build/process.txt
+            build/interactions.json
+            build/Navigation.xcresult
           if-no-files-found: warn
