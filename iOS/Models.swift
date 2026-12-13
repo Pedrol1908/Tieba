@@ -439,6 +439,19 @@ struct Visit: Identifiable, Codable, Equatable {
     var at = Date()
     var id: String { tid }
 }
+struct AvatarCrop {
+    let source:CGSize
+    var scale:CGFloat = 1
+    var shift:CGSize = .zero
+    var square:CGRect {
+        let side = max(1,floor(min(source.width,source.height)/max(1,scale)))
+        let maxX = max(0,source.width-side), maxY = max(0,source.height-side)
+        let x = min(maxX,max(0,(maxX/2-shift.width*side).rounded()))
+        let y = min(maxY,max(0,(maxY/2-shift.height*side).rounded()))
+        return CGRect(x:x,y:y,width:side,height:side)
+    }
+}
+
 struct Draft: Identifiable, Codable, Equatable {
     var uid = "", fid = "", bar = "", tid = "", pid = "", sub = "", authorID = "", target = ""
     var title = "", text = "", hidden = false

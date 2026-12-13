@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for f in sorted(msg.field, key=lambda x: x.number):
                 kind = f.type_name.lstrip('.') or f.Type.Name(f.type)[5:].lower()
                 fields.append(dict(id=f.number, name=f.name, kind=kind, many=f.label==3))
-            table[file.package+'.'+msg.name] = fields
+            table['.'.join(part for part in (file.package, msg.name) if part)] = fields
 interface = (src / 'java/com/huanchengfly/tieba/post/api/retrofit/interfaces/OfficialProtobufTiebaApi.kt').read_text(encoding='utf8')
 endpoints = {}
 for path, response in re.findall(r'@POST\("([^"]+)"\)[^@]*?fun\s+\w+\([^)]*(?:\)[^)]*)?\): Flow<(\w+)>',interface):

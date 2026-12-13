@@ -9,6 +9,9 @@ for route in schema.routes.values {
     precondition(decoded["data"].present)
     precondition(route.path.hasPrefix("/c/") && schema.messages[route.response] != nil)
 }
+let transmit = try wire.encode("tieba.pbPage.PbPageRequestData",["app_transmit_data":["wise_sample_id":"1212"]])
+let restoredTransmit = try wire.decode("tieba.pbPage.PbPageRequestData",transmit)
+precondition(restoredTransmit["app_transmit_data"]["wise_sample_id"].value == "1212")
 let lookup = schema.routes["GetUserByTiebaUid"]!
 let sample = try wire.encode(lookup.request, ["data": ["tieba_uid":"12345678"]])
 precondition(sample == Data([10,10,18,8] + Array("12345678".utf8)))

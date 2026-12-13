@@ -272,6 +272,7 @@ struct EditView:View {
     @State private var message = ""
     @State private var image:PhotosPickerItem?
     @State private var avatar:Attachment?
+    @State private var cropping:Attachment?
     @State private var working = false
     @State private var original:Member?
     @State private var sex = 0
@@ -317,16 +318,80 @@ struct EditView:View {
             do { let p = try await store.client.person(store.selected); nick = p.name; intro = p.intro; sex = p.sex; original = p }
             catch { message = error.localizedDescription }
         }
+        .sheet(item:$cropping,onDismiss:{ image = nil }) { item in
+            AvatarEditor(source:item) { avatar = $0 }
+        }
         .task(id:image) {
             if let image {
-                decodingAvatar = true; avatar = nil
+                decodingAvatar = true
                 defer { decodingAvatar = false }
                 do {
-                    let item = try await Attachment.decode(image,maximum:1024)
-                    try Task.checkCancellation(); avatar = item
+                    let item = try await Attachment.decode(image,maximum:2048)
+                    try Task.checkCancellation(); cropping = item
                 }
                 catch { message = error.localizedDescription }
             }
         }
+    }
+}
+
+private struct AvatarEditor:View {
+    let source:Attachment
+    let apply:(Attachment)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale:CGFloat = 1
+    @State private var shift = CGSize.zero
+    @GestureState private var drag = CGSize.zero
+    @State private var issue = ""
+    @State private var full:UIImage?
+    private func crop(_ side:CGFloat, _ delta:CGSize) -> CGRect {
+        let offset = CGSize(width:shift.width + delta.width/side,height:shift.height + delta.height/side)
+        return AvatarCrop(source:CGSize(width:source.width,height:source.height),scale:scale,shift:offset).square
+    }
+    var body:some View {
+        NavigationStack {
+            VStack(spacing:20) {
+                Text("拖动照片调整位置，圆圈内为头像预览。").font(.subheadline).foregroundStyle(.secondary)
+                GeometryReader { box in
+                    let side = max(1,min(box.size.width,box.size.height))
+                    let rect = crop(side,drag)
+                    let ratio = side / rect.width
+                    ZStack(alignment:.topLeading) {
+                        Image(uiImage:full ?? source.preview).resizable()
+                            .frame(width:CGFloat(source.width)*ratio,height:CGFloat(source.height)*ratio)
+                            .offset(x:-rect.minX*ratio,y:-rect.minY*ratio)
+                    }.frame(width:side,height:side,alignment:.topLeading)
+                    .clipShape(Circle()).contentShape(Circle())
+                    .gesture(DragGesture().updating($drag) { value,state,_ in state = value.translation }
+                        .onEnded { value in
+                            let region = crop(side,value.translation)
+                            shift = CGSize(width:(CGFloat(source.width)/2-region.midX)/region.width,
+                                           height:(CGFloat(source.height)/2-region.midY)/region.height)
+                        })
+                    .frame(width:box.size.width,height:box.size.height)
+                }.aspectRatio(1,contentMode:.fit)
+                HStack {
+                    Image(systemName:"minus.magnifyingglass")
+                    Slider(value:$scale,in:1...4).accessibilityLabel("缩放头像")
+                    Image(systemName:"plus.magnifyingglass")
+                }
+                Button("还原") { scale = 1; shift = .zero }
+                if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+            }.padding(24)
+            .navigationTitle("裁切头像").navigationBarTitleDisplayMode(.inline)
+            .task { full = UIImage(data:source.bytes) }
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) { Button("使用") { save() } }
+            }
+        }
+    }
+    private func save() {
+        guard let image = full?.cgImage?.cropping(to:crop(1,.zero)) else { issue = "无法裁切头像"; return }
+        let ui = UIImage(cgImage:image)
+        let output = ui.preparingThumbnail(of:CGSize(width:1024,height:1024)) ?? ui
+        guard let data = output.jpegData(compressionQuality:0.92), let cg = output.cgImage else { issue = "无法生成头像"; return }
+        apply(Attachment(bytes:data,width:cg.width,height:cg.height,preview:output))
+        dismiss()
     }
 }

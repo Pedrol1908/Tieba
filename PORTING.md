@@ -1,17 +1,18 @@
 # 贴吧 Lite iOS 移植核对
 
-对应 [Android 1.8.9 · 44c09b4](https://github.com/Aur5411/TiebaApp/tree/44c09b4d2aff530d4629367ec7613922f12603a9) 和 [SwiftUI 预览版 8 · b389e7c](https://github.com/Pedrol1908/Tieba/tree/b389e7c8843ca01ae8e555d64788004d8ed89c3a)。版本号取自 application.properties。上游 Android 目录原样保留，iOS 使用独立的 SwiftUI、Foundation、AVKit、PhotosUI 和 Charts 实现。
+本次核对的上游版本为 [Android 1.9.1 · 7fd9119](https://github.com/Aur5411/TiebaApp/tree/7fd91199a3ff049e0954bb04f5fc9a1b2fd0992d)，最近一次已验证的构建为 [SwiftUI 预览版 15 · 0aa39f8](https://github.com/Pedrol1908/Tieba/tree/0aa39f8d06f33448c3138ebedfb5ba6bef46d021)。Android 的 app 目录与上游相同。iOS 使用 SwiftUI、Foundation、AVKit、PhotosUI、Charts 和 App Intents。
 
 ## 下载与验证
 
-[下载未签名 IPA](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.8.9-8/Tieba-unsigned.ipa) · [SHA256SUMS](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.8.9-8/SHA256SUMS) · [构建记录](https://github.com/Pedrol1908/Tieba/actions/runs/48926916970)
+[构建、联网及模拟器记录](https://github.com/Pedrol1908/Tieba/actions/runs/49056783253)
 
-- iPhone / iPad，iOS 27.0 起，Xcode 27.1、iOS SDK 27.1、arm64。没有内置个人证书、描述文件或登录状态。安装前需要自己的有效签名。
-- 公开下载复核为 1,329,684 字节。SHA-256 为 `5855d18f049adfa2f9648b37d5cdd994e502ca751c7d3694e76efaede7650719`。
-- Tools/verify_ipa.py 校验 ZIP 完整性、可执行权限、Mach-O CPU 与平台、最低版本、SDK、标识、协议表、资源和许可证。
-- [Swift 游客联网记录](https://github.com/Pedrol1908/Tieba/actions/runs/48924465877)中推荐 12 条、热榜 30 项、搜索建议 10 项。吧首页返回 12 帖和 58 个后续 ID，分批追加 30 帖。打开原帖收到 14 个楼层和 30 条楼中楼。数量只对应本次响应。
-- 另用上游协议独立核对了个人资料、用户主题、热帖、吧资料、吧务、吧规、等级和成员响应。游客访问关注的吧时服务端有登录限制。部分网络访问网页搜索接口可能超时。
-- 未使用真实账号发布内容、上传头像、签到或执行管理操作。未用实体 iPhone 安装或验证后台唤醒。下面的对应关系记录代码范围，不代表每项均通过交互测试。
+- iPhone / iPad，iOS 27.0 起，Xcode 27.1、iOS SDK 27.1、arm64。IPA 不带个人证书、描述文件或登录状态。安装前需要自己的有效签名。
+- 文件大小 1,758,606 字节。SHA-256 为 `56819a6118d551699e2ef26c76e41819208a97311ffe665fb1ab215429f8dfd0`。
+- Tools/verify_ipa.py 检查压缩包、可执行权限、Mach-O 架构与平台、最低版本、SDK、标识、协议和表情资源、许可证及深链配置。
+- 326 个 proto 源文件生成 360 个消息定义和 25 个接口。Swift 测试包含消息往返、损坏数据、64 位游标、权限检查、旧版数据兼容和请求参数。协议表收录也包括上游遗留接口，不能由此推断每个接口都在使用。
+- 本次 18 项 Swift 游客检查均收到预期数据。首页推荐 12 条、热榜 30 项、搜索建议 10 项。吧首页 12 帖及 58 个后续 ID，分批追加 29 帖。原帖 14 个楼层、30 条楼中楼，按 ID 再次找到了目标回复。
+- 同批检查还包含用户资料、吧资料、吧规、吧务、等级、成员、热帖、全站搜帖、话题详情、吧内搜索、搜吧和搜人。返回数量仅代表这次请求。网络探测日志会分别标记未返回数据和网络不可用。
+- 未使用真实账号发帖、上传头像、签到、投票或执行管理操作。未用实体 iPhone 安装、验证后台唤醒或长时间运行。下表记录实现与差异，页面清单核对无法替代交互测试。
 
 ## 页面对应表
 
@@ -19,34 +20,52 @@
 
 | 上游页面 | iOS 文件 | 对应行为与边界 |
 | --- | --- | --- |
-| main/Main, main/explore/Explore | App.swift, Feeds.swift | SwiftUI 标签栏、首页分区、账号状态和深链。 |
-| main/explore/personalized/Personalized, main/explore/concern/Concern, main/explore/hot/Hot | Feeds.swift, Repository.swift | 推荐、关注动态、热帖、分类。关注需登录。 |
+| main/Main, main/explore/Explore | App.swift, Feeds.swift, Shortcuts.swift | SwiftUI 标签栏、首页分区、账号状态和深链。 |
+| main/explore/personalized/Personalized, main/explore/concern/Concern, main/explore/hot/Hot | Feeds.swift, Repository.swift | 推荐、关注动态、热帖、分类和按帖子 ID 匹配反馈原因的「不感兴趣」入口。关注与反馈需登录。 |
 | main/home/Home | Discovery.swift | 进吧、固定、最近访问、热度/新旧/等级/名称排序。 |
 | hottopic/list/HotTopicList, hottopic/detail/TopicDetail | Feeds.swift, Repository.swift | 热榜、话题详情及翻页。详情依赖百度网页接口。 |
 | forum/Forum, forum/threadlist/ForumThreadList, forum/generaltablist/GeneralTabList | Feeds.swift, Repository.swift | 吧页、精品分类、分批加载、排序、服务端下发的通用栏目。 |
 | forum/detail/ForumDetail, forum/rule/ForumRuleDetail | ForumTools.swift | 简介、吧规、吧务团队、成员与等级。 |
-| forum/searchpost/ForumSearchPost, search/Search, search/forum/SearchForum, search/thread/SearchThread | Discovery.swift, Repository.swift | 搜索历史、搜索建议、吧内检索、主题或全部、排序。搜吧以建议和直达为主。 |
+| forum/searchpost/ForumSearchPost, search/Search, search/forum/SearchForum, search/thread/SearchThread | Discovery.swift, Repository.swift | 搜索历史、搜索建议、吧内检索、主题或全部、排序。精确和模糊匹配兼容字典、数组两种响应。全站与吧内使用各自的排序编号。 |
 | search/user/SearchUser, searchuser/SearchUser | Discovery.swift, Profile.swift | 昵称检索和 5–12 位 UID、分享文案、游客查人。复制后使用系统粘贴按钮。 |
-| thread/Thread, subposts/SubPosts | ThreadView.swift, Comments.swift | 楼层和楼中楼、只看楼主、倒序、按页或楼层跳转、回复锚点、投票、富文本及媒体。删除入口限本人。 |
+| thread/Thread, subposts/SubPosts | ThreadView.swift, Comments.swift | 楼层和楼中楼、只看楼主、倒序、按页或楼层跳转、回复锚点、投票、富文本及媒体。删除主题限本人。本人或楼主可在确认后请求删除回复，由服务端判断权限。 |
 | dialogs/CopyDialog | Comments.swift, Feeds.swift | 系统文字选取、复制与分享。 |
 | threadstore/ThreadStore | Feeds.swift, ThreadView.swift, Transport.swift | 远端收藏、移除收藏、收藏到楼层、阅读偏好。需账号验证。 |
-| reply/Reply | AccountActions.swift, Transport.swift | 发主题、回复、楼中楼、草稿、尾巴、常用表情、图片分块上传。图片重新编码为 JPEG。未集成全部自定义表情和验证挑战。 |
-| login/Login, settings/account/AccountManage | AccountActions.swift, Profile.swift | 百度网页登录、校验、钥匙串、多账号切换和移除。没有复制登录凭据入口。 |
-| main/notifications/Notifications, main/notifications/list/NotificationsList | Profile.swift, Refresh.swift | 回复、提及、赞、未读提示和可选后台检查。受系统权限与服务端限制。 |
-| main/user/User, toolbox/Toolbox, user/UserProfile | Profile.swift, ForumTools.swift | 我的贴吧、用户卡片、个人资料编辑、社交和内容入口。吧务入口可浏览团队信息，管理员专属处理未完整覆盖。 |
+| reply/Reply | AccountActions.swift, Transport.swift, Emoticons.swift | 发主题、楼层和楼中楼回复、文字草稿、尾巴、表情、收藏图片及分块上传。相册图转 JPEG，收藏表情用静态 PNG。验证挑战需回官方页面完成。 |
+| login/Login, settings/account/AccountManage | AccountActions.swift, Profile.swift | 百度非持久网页登录、手动和前台校验、钥匙串、多账号切换和移除。没有复制登录凭据入口。 |
+| main/notifications/Notifications, main/notifications/list/NotificationsList | Profile.swift, Refresh.swift | 回复、提及、按事件 ID 翻页的赞、楼中楼定位、未读提示和可选后台检查。受系统权限与服务端限制。 |
+| main/user/User, toolbox/Toolbox, user/UserProfile | Profile.swift, ForumTools.swift | 我的贴吧、用户卡片、个人资料编辑、社交和内容入口。可编辑昵称、性别、简介、头像，分别设置关注、互动和私信权限。吧务页可浏览团队信息，没有额外的管理员控制台。 |
 | user/fanslist/FansList, user/followlist/FollowList, user/likeforum/UserLikeForumList, user/likeforum/UserLikeForum | Discovery.swift | 关注、粉丝、关注的吧、列表内筛选和分页。 |
 | user/post/UserPostList, user/post/UserPost | Repository.swift, Feeds.swift | 主题、回帖、回帖定位。可选 eztb 镜像以 cid 优先定位。默认不开启。 |
 | analysis/PostAnalysis | Analysis.swift, AnalysisView.swift | 发言检索、活跃时间、贴吧分布、中文二元和三元词频，按上游 70% 规则去重。 |
 | history/History, history/list/HistoryList | Settings.swift, App.swift | 帖子、访问贴吧、搜索记录、删除与无痕。历史在本机共享。 |
 | settings/Settings, settings/about/About | Settings.swift, App.swift | 只读模式、发布风险提示、版本信息、许可和致谢。 |
-| settings/block/BlockSettings, settings/block/blocklist/BlockKeyword, settings/block/blocklist/BlockList | Settings.swift, Models.swift | 关键词、用户、贴吧、本地屏蔽、视频与置顶过滤。远端黑名单管理不完整。 |
+| settings/block/BlockSettings, settings/block/blocklist/BlockKeyword, settings/block/blocklist/BlockList | Settings.swift, Models.swift | 文字和正则规则、用户 ID 和用户名、本地屏蔽贴吧、视频和置顶过滤。账号级限制在用户资料页单独管理。 |
 | settings/habit/HabitSettings, settings/nav/MainNavSettings | Settings.swift, Discovery.swift | 排序、阅读偏好、双列、首页栏目和底栏顺序。 |
-| settings/custom/CustomSettings, settings/theme/AppTheme, MonetTest | Settings.swift, Components.swift | 明暗、强调色、顶栏和字号。Android 壁纸取色、主题图标和 Monet 测试页没有直接移植。 |
-| settings/more/MoreSettings, webview/WebView | Settings.swift, AccountActions.swift, App.swift | 缓存清理、版本链接。登录用非持久 WKWebView，站内解析部分链接，其余交给系统浏览器。 |
+| settings/custom/CustomSettings, settings/theme/AppTheme, MonetTest | Settings.swift, Components.swift, Appearance.swift | 明暗、强调色、顶栏、字号、自选照片取色、透明度和模糊。iOS 无法读取系统壁纸，未移植 Android 主题图标与 Monet 调试页。 |
+| settings/more/MoreSettings, webview/WebView | Settings.swift, AccountActions.swift, App.swift | 缓存清理、版本链接。登录用非持久 WKWebView，站内解析部分链接，帖子网页可选应用内 Safari 或系统浏览器。 |
 | settings/oksign/OKSignSettings, settings/oksign/OKSignBlacklist | ForumTools.swift, Refresh.swift | 排除列表、延迟、批量签到、失败停止、每日签到和小组件来源参数。奖励由服务端决定。 |
 
-## 其他差异
+## AndroidManifest.xml 入口
 
-- 上游图片查看器的入口分散在帖子和回复组件中。iOS 用 Components.swift 和 Comments.swift 提供大图切换、缩放、存图及音视频。尚未覆盖全部动态图、表情包和播放场景。
-- 安全模式默认启用。第三方回帖镜像、后台签到及消息检查默认关闭。iOS 按系统调度运行后台任务，不保证准点执行。Android 前台服务、快捷设置磁贴和电池优化白名单未照搬。
-- 贴吧接口可能随时调整、要求重新登录或验证码。请先确认实际写入结果再重试。没有进行完整的真机、弱网、长时间运行和多账号回归，不能保证没有缺陷。
+这些入口不都属于 Compose 页面。Tools/audit.py 另行核对清单中的 Activity、入口别名、服务、接收器和内容提供器。
+
+| Android 清单名称 | iOS 处理 |
+| --- | --- |
+| .MainActivityV2, .activities.MainActivity | SwiftUI 主应用和 NavigationStack。兼容 tblite 与 tieba-lite 两种 URL scheme。 |
+| .MainActivityIconThemed, .MainActivityIconInvert, .MainActivityIconOld | 目前仅有一个 iOS 主图标，未提供 Android 的三个切换入口。 |
+| .activities.AppFontSizeActivity, .activities.TranslucentThemeActivity | 设置里调整字号，选照片作背景，设置透明度、模糊和主题色。 |
+| .ui.page.photoview.PhotoViewActivity | 大图切换、缩放、保存、分享、收藏表情。 |
+| .ui.page.user.edit.EditProfileActivity, com.yalantis.ucrop.UCropActivity | 个人资料、系统选图和头像裁切。支持缩放、拖动和圆形预览，点保存修改后才上传。 |
+| .activities.OKSignActivity, .services.OKSignTileService | 用 iOS 快捷指令打开签到页面。不会通过外部链接直接提交签到。 |
+| .services.OKSignService, .receivers.BootCompleteSignReceiver, .receivers.AutoSignAlarm | 由 iOS 后台刷新和前台检查替代，系统决定后台唤醒时间。 |
+| .services.NotifyJobService | 需主动开启后台消息检查并允许本地通知。 |
+| androidx.core.content.FileProvider, androidx.startup.InitializationProvider | 使用 iOS 系统分享、照片框架和应用生命周期。 |
+
+## 使用边界
+
+- 默认安全模式拦截社区写入。第三方回帖镜像、后台签到和消息检查均默认关闭。签名改变钥匙串访问组时，旧账号可能需要重新登录。
+- 默认表情目录有 104 个 ID，其中 51 个随包带图，59 个有上游默认名称。部分名称从收到的消息补充，缺失的图片从贴吧下载。收藏表情只保存在当前设备。
+- 帖子正文和大图支持有限帧数和内存预算下的动图。超出 200 帧、解码超出预算或开启「减弱动态效果」时可能只显示首帧。相册选择的照片会重新编码，草稿只保存文字。
+- 未集成百度设备风控 SDK。接口可能要求重新登录或验证码。提交结果不明时请先在官方客户端核对，避免重复发布。社区接口并无持续可用保证。
+- 尚待真机验证的项目包括登录与切号、发帖和回复、图片上传、点赞与投票、收藏、关注、删除、互动权限、签到、通知唤醒、快捷指令和长时间滚动。没有据此认定所有功能都已等价或无缺陷。
