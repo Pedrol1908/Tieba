@@ -9,11 +9,29 @@ func testReadingAndUpload() throws {
     let old = try JSONDecoder().decode(Visit.self,from:oldData)
     precondition(old.authorOnly == nil && old.floor == nil && old.pid == "13")
     print("PASS: old reading history and persisted floor with author-only filter")
-    let ids = "101,102,103,9007199254740993,invalid,,"
-    let shown:Set<String> = ["101","102","103"]
-    precondition(ThreadStep.nextID(ids,shown:shown,order:0) == "9007199254740993")
-    precondition(ThreadStep.nextID(ids,shown:shown,order:1) == "101")
-    precondition(ThreadStep.nextID("101,102,103",shown:shown,order:2).isEmpty)
+    let rows = [Comment(Node(["id":100,"floor":1])),Comment(Node(["id":101,"floor":2])),
+                Comment(Node(["id":9007199254740993,"floor":3]))]
+    precondition(ThreadStep.nextID(rows:rows,order:0) == "9007199254740993")
+    precondition(ThreadStep.nextID(rows:Array(rows.reversed()),order:1) == "101")
+    precondition(ThreadStep.nextID(rows:rows,order:2).isEmpty)
+    precondition(ThreadStep.displayPage(0,total:212,order:1) == 1)
+    precondition(ThreadStep.displayPage(211,total:212,order:1) == 2)
+    precondition(ThreadStep.nextPage(2,total:212,order:1) == 210)
+    var jump = FloorLookup(target:1000,total:212)
+    precondition(jump.page == 67)
+    precondition(jump.advance([1,1056,1068,1070],total:212) && jump.page == 63)
+    precondition(!jump.advance([1,996,1000,1006],total:212))
+    var hole = FloorLookup(target:1000,total:212)
+    precondition(!hole.advance([1,999,1001],total:212))
+    var sparse = FloorLookup(target:1000,total:10)
+    var visited = Set<Int>()
+    while true {
+        let page = sparse.page
+        precondition(visited.insert(page).inserted && (1...10).contains(page))
+        if !sparse.advance([1,page*200],total:10) { break }
+    }
+    precondition(sparse.page == 5 && visited.count <= 5)
+    print("PASS: chronological boundaries, descending page conversion, gaps, deleted floors and sparse jumps")
     precondition(ThreadStep.nextPage(1,total:10,order:1) == 9)
     precondition(ThreadStep.nextPage(1,total:10,order:0) == 2)
     let wire = try Wire.bundled.get()

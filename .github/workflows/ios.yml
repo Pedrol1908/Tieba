@@ -6,7 +6,7 @@ on:
     inputs:
       simulator:
         type: boolean
-        description: Run iPhone smoke tests
+        description: Run iPhone, iPad and navigation tests
         default: true
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
       - name: Test launch
         timeout-minutes: 18
         run: bash Tools/simulator.sh launch
-      - name: Test tab restoration and settings with real UI controls
+      - name: Test navigation, share preview and settings with real UI controls
         timeout-minutes: 20
         run: bash Tools/simulator.sh interactions
       - name: Check iPad home, thread and link preview

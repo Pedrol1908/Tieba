@@ -181,12 +181,52 @@ actor FixtureServer {
             Step(page,data),Step(page,try proto("PbPage",["thread":["id":12],"post_list":[first]]))
         ])
         let located = try await guest.thread("11",pid:"102",page:1,authorOnly:false,order:0)
-        precondition(located.comments.map(\.id) == ["100","101","102"] && located.nextID == "103")
+        precondition(located.comments.map(\.id) == ["100","101","102"] && located.nextID == "102")
         precondition(located.story.pid == "100" && located.more && located.previous && located.page == 2 && located.total == 4)
         let backward = try await guest.thread("11",pid:"",page:1,authorOnly:false,order:0,step:.backward("103"))
         precondition(backward.comments.map(\.id) == ["101","102"])
         await rejected("主题编号") { _ = try await guest.thread("11",pid:"",page:1,authorOnly:false,order:0) }
+        let empty = try proto("PbPage",[:])
+        await server.prepare([Step(page,empty),Step(page,empty)])
+        let noChange = try await guest.thread("11",pid:"",page:0,authorOnly:false,order:0,step:.latest("103"))
+        precondition(noChange.comments.isEmpty && !noChange.more)
+        await rejected("已删除") { _ = try await guest.thread("11",pid:"",page:0,authorOnly:false,order:0) }
         print("PASS: read timeout fallback, first floor restored once, repeated replies and wrong thread rejected")
+        let savedRow:Object = ["thread_id":"9007199254740993","mark_pid":"12","max_pid":"46","post_no":"30","count":"3",
+            "forum_name":"示例","title":"收藏","author":["lz_uid":"41","name_show":"测试","user_portrait":"example"]]
+        let gone:Object = ["thread_id":"81","is_deleted":"1","min_pid":"41","mark_pid":"0","count":"2","post_no":"9","max_pid":"91"]
+        let storePath = "/c/f/post/threadstore"
+        let removePath = "/c/c/post/rmstore"
+        func hasParam(_ request:URLRequest,_ pair:String) -> Bool {
+            String(decoding:request.httpBody ?? Data(),as:UTF8.self).split(separator:"&").contains(Substring(pair))
+        }
+        await rejected("请先登录") { _ = try await guest.load(.bookmarks,cursor:Cursor()) }
+        await server.prepare([
+            Step(storePath,json(["error_code":0,"store_thread":[savedRow,gone]])) { request in
+                precondition(hasParam(request,"rn=20") && hasParam(request,"offset=0") && hasParam(request,"user_id=41"))
+            },
+            Step(storePath,json(["error_code":0,"store_thread":[Object]()])) { request in
+                precondition(hasParam(request,"offset=20"))
+            },
+            Step(storePath,ok),
+            Step(removePath,json(["error_code":0,"error":["errno":13,"errmsg":"无法移除"]])),
+            Step(removePath,ok) { request in
+                precondition(hasParam(request,"tid=81") && hasParam(request,"fid=null") && hasParam(request,"user_id=41"))
+            }
+        ])
+        let saved = try await locked.load(.bookmarks,cursor:Cursor())
+        precondition(saved.stories.count == 2 && saved.next.hasMore)
+        let updated = saved.stories[0], removed = saved.stories[1]
+        precondition(updated.collected && updated.tid == "9007199254740993" && updated.author.id == "41" && updated.pid == "12")
+        precondition(updated.saved?.canJump == true && updated.saved?.latest == "46" && updated.saved?.floor == 30)
+        precondition(removed.collected && removed.pid.isEmpty && removed.saved?.deleted == true && removed.saved?.canJump == false)
+        let end = try await locked.load(.bookmarks,cursor:saved.next)
+        precondition(end.stories.isEmpty && !end.next.hasMore)
+        await rejected("未收到收藏") { _ = try await locked.load(.bookmarks,cursor:Cursor()) }
+        await rejected("安全模式") { try await locked.bookmark(removed) }
+        await rejected("无法移除") { try await client.bookmark(updated) }
+        try await client.bookmark(removed)
+        print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
         let total = await server.finish()
         print("PASS: \(total) offline transport responses, no real requests")
     }

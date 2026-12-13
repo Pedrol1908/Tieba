@@ -92,12 +92,12 @@ struct SettingsView:View {
             Section {
                 if store.account != nil {
                     Toggle("后台检查新消息",isOn:Binding(get:{ store.notificationsEnabled },set:{ on in
-                        if !on { store.prefs.notifyOwner = ""; store.scheduleRefresh(); return }
+                        if !on { store.setNotifications(false); store.scheduleRefresh(); return }
                         let owner = store.selected
                         Task {
                             if (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true,
                                owner == store.selected {
-                                store.prefs.notifyOwner = owner; store.scheduleRefresh()
+                                store.setNotifications(true); store.scheduleRefresh()
                             } else { store.alert = "请在系统设置中开启通知权限" }
                         }
                     }))

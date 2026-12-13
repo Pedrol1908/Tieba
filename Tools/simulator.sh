@@ -36,7 +36,7 @@ if [[ $1 == interactions ]]; then
   python3 - <<'PY'
 import json
 r=json.load(open('build/interactions.json'))
-assert r['passedTests'] >= 4 and r['failedTests'] == 0 and r['skippedTests'] == 0
+assert r['passedTests'] >= 5 and r['failedTests'] == 0 and r['skippedTests'] == 0
 PY
   exit 0
 fi
@@ -78,6 +78,7 @@ for screen in "${screens[@]}"; do
   case "$screen" in
     lookup|settings|theme|icons|palette|emotes) sleep 9 ;;
     nested|search|gallery) sleep 23 ;;
+    preview) sleep 32 ;;
     *) sleep 15 ;;
   esac
   for attempt in 1 2 3 4; do

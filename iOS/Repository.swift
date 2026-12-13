@@ -86,12 +86,18 @@ struct ThreadResult {
 // A reply being opened and a cursor used for pagination have different pn semantics.
 enum ThreadStep:Equatable {
     case open, bookmark, forward(String), backward(String), latest(String)
-    static func nextID(_ pids:String,shown:Set<String>,order:Int) -> String {
-        let ids = pids.split(separator:",").map { String($0).clean }.filter { $0.number > 0 }
-        return (order == 1 ? ids.first : ids.last(where:{ !shown.contains($0) })) ?? ""
+    static func nextID(rows:[Comment],order:Int) -> String {
+        // thread.pids can refer to a deleted reply or to an earlier page.
+        // Both chronological orders continue from the final row actually received.
+        guard order != 2 else { return "" }
+        return rows.last(where:{ $0.floor > 1 && $0.id.number > 0 })?.id ?? ""
+    }
+    static func displayPage(_ page:Int,total:Int,order:Int) -> Int {
+        if page <= 0 { return 1 }
+        return order == 1 ? max(1,total-page+1) : page
     }
     static func nextPage(_ page:Int,total:Int,order:Int) -> Int {
-        order == 1 ? max(1,total-page) : page+1
+        displayPage(page+1,total:total,order:order)
     }
     func fields(page:Int,pid:String) -> Object {
         switch self {
@@ -102,6 +108,41 @@ enum ThreadStep:Equatable {
         case .backward(let id): return ["pid":id.number,"pn":page,"back":1]
         case .latest(let id): return ["pid":id.number,"pn":0,"last_pid":id.number]
         }
+    }
+}
+
+/// Floor numbers include deleted replies. Page indexes count visible posts instead.
+struct FloorLookup {
+    let target:Int
+    private var lower = 1
+    private var upper:Int
+    private var count = 0
+    private(set) var page:Int
+    init(target:Int,total:Int) {
+        self.target = target
+        upper = max(1,total)
+        page = min(upper,(max(1,target)-1)/15+1)
+    }
+    mutating func advance(_ floors:[Int],total:Int) -> Bool {
+        count += 1
+        guard count < 12,target > 1,!floors.contains(target) else { return false }
+        let replies = floors.filter { $0 > 1 }
+        guard let first = replies.min(),let last = replies.max() else { return false }
+        upper = min(upper,total)
+        let estimate:Int
+        if target < first {
+            upper = min(upper,page-1)
+            estimate = page-max(1,(first-target+14)/15)
+        } else if target > last {
+            lower = page+1
+            estimate = page+max(1,(target-last+14)/15)
+        } else {
+            // A hole inside the current page is not a reason to show another reply.
+            return false
+        }
+        guard lower <= upper else { return false }
+        page = count <= 2 && (lower...upper).contains(estimate) ? estimate : lower+(upper-lower)/2
+        return true
     }
 }
 
@@ -210,10 +251,12 @@ extension Client {
             result.stories = data["post_list"].list.map { Story($0,forum:forum,reply:!only) }
             next.hasMore = data["has_more"].yes || data["page"]["has_more"].yes
         case .bookmarks:
-            let d = try await form("/c/f/post/threadstore",["rn":"20","offset":String((pn-1)*20),"user_id":account?.id ?? ""])
+            guard let owner = account?.id,owner.number > 0 else { throw Failure("请先登录，再查看收藏。") }
+            let d = try await form("/c/f/post/threadstore",["rn":"20","offset":String((pn-1)*20),"user_id":owner])
+            guard d["store_thread"].raw is [Any] else { throw Failure("未收到收藏列表，请检查登录状态。") }
             let rows = d["store_thread"].list
-            result.stories = rows.filter { !$0["is_deleted"].yes }.map { Story($0) }
-            next.hasMore = rows.count >= 20
+            result.stories = rows.map(Story.bookmark)
+            next.hasMore = !rows.isEmpty
         case .messages(let kind):
             if kind == 2 {
                 let d = try await rpc("AgreeMe",c.likesRequest)
@@ -232,24 +275,39 @@ extension Client {
         return result
     }
 
-    func thread(_ tid: String, pid: String, page: Int, authorOnly: Bool, order: Int, floor: Int = 0,
+    func locateFloor(_ floor:Int,in tid:String,total:Int,authorOnly:Bool,order:Int,forumID:String) async throws -> ThreadResult {
+        guard floor > 0, floor <= 10_000_000 else { throw Failure("楼层编号无效") }
+        guard order != 2 else { throw Failure("请切换到正序或倒序，再按楼层跳转。") }
+        var lookup = FloorLookup(target:floor,total:total)
+        while true {
+            try Task.checkCancellation()
+            let result = try await thread(tid,pid:"",page:lookup.page,authorOnly:authorOnly,order:order,forumID:forumID)
+            if !lookup.advance(result.comments.map(\.floor),total:result.total) { return result }
+        }
+    }
+
+    func thread(_ tid: String, pid: String, page: Int, authorOnly: Bool, order: Int,
                 step:ThreadStep = .open,forumID:String = "") async throws -> ThreadResult {
         guard tid.number > 0 else { throw Failure("帖子编号无效") }
         var query: Object = ["kz":tid,"r":order,"lz":authorOnly ? 1 : 0,"forum_id":forumID.number,
                              "rn":15,"with_floor":1,"floor_rn":4,"floor_sort_type":1,"q_type":2,"source_type":2,
                              "obj_param1":"10"]
         query.merge(step.fields(page:page,pid:pid)) { _,new in new }
-        if floor > 0 { query["is_jumpfloor"] = 1; query["jumpfloor_num"] = floor }
         let data = try await rpc("PbPage",query)
         let users = Member.index(data)
         var story = Story(data["thread"],users:users)
+        if case .latest = step,story.tid.number == 0,data["post_list"].list.isEmpty {
+            // PbPage sends an empty data message for a last_pid with no later replies.
+            story.tid = tid
+            return ThreadResult(story:story,comments:[],page:1,total:1,more:false,previous:false,nextID:"",notice:"")
+        }
         guard story.tid.number > 0 || !data["post_list"].list.isEmpty else { throw Failure("帖子已删除，或没有查看权限") }
         guard story.tid.number == 0 || story.tid.number == tid.number else { throw Failure("返回的主题编号不符，请刷新后再试。") }
         story.tid = tid
         story.bar = data["forum"]["name"].value.or(story.bar)
         story.fid = data["forum"]["id"].value.or(story.fid)
         let rows = data["post_list"].list.map { Comment($0, users) }.filter { $0.id.number > 0 }
-        let nextID = ThreadStep.nextID(data["thread"]["pids"].value,shown:Set(rows.map(\.id)),order:order)
+        let nextID = ThreadStep.nextID(rows:rows,order:order)
         var posts = rows.filter { $0.floor != 1 }
         if let first = rows.first(where: { $0.floor == 1 }) ?? (data["first_floor_post"].present ? Comment(data["first_floor_post"],users) : nil),
            first.id.number > 0 {
@@ -258,8 +316,10 @@ extension Client {
             if step == .open || step == .bookmark { posts.insert(first,at:0) }
         }
         let meta = data["page"]
-        let current = max(1,meta["current_page"].int)
-        let total = max(current,meta.text("new_total_page","total_page").number)
+        let physical = max(1,meta["current_page"].int)
+        let total = max(physical,meta.text("new_total_page","total_page").number)
+        let initial = page == 0 && pid.number == 0 && (step == .open || step == .bookmark)
+        let current = ThreadStep.displayPage(initial ? 0 : physical,total:total,order:order)
         return ThreadResult(story:story,comments:posts.unique(),page:current,total:total,
                             more:meta["has_more"].present ? meta["has_more"].yes : current < total,
                             previous:meta["has_prev"].present ? meta["has_prev"].yes : (current > 1 && order != 1),

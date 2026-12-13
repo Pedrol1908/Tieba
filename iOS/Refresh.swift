@@ -2,6 +2,30 @@ import SwiftUI
 import BackgroundTasks
 import UserNotifications
 
+final class InboxDelegate:NSObject,UNUserNotificationCenterDelegate {
+    static let shared = InboxDelegate()
+    static func install() { UNUserNotificationCenter.current().delegate = shared }
+    static func identifier(_ kind:Int) -> String { "tieba-inbox-\(kind)" }
+    static func clearRead(_ counts:InboxCounts) {
+        let values = counts.values
+        let identifiers = values.indices.filter { values[$0] == 0 }.map(identifier) + ["tieba-inbox"]
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers:identifiers)
+        center.removeDeliveredNotifications(withIdentifiers:identifiers)
+    }
+    func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let kind = info["kind"] as? Int,let token = info["session"] as? String else { return }
+        await MainActor.run {
+            let store = Store.shared
+            guard store.notificationsEnabled,
+                  let route = InboxCounts.destination(kind:kind,token:token,active:store.prefs.noticeToken) else { return }
+            store.navigate(route)
+        }
+    }
+}
+
 enum RefreshPolicy {
     static let identifier = "io.github.pedrol1908.tieba.refresh"
     static func window(_ now:Date,minutes:Int,calendar:Calendar = .current) -> Date {
@@ -29,6 +53,13 @@ extension Client {
 extension Store {
     var autoEnabled:Bool { canWrite && !selected.isEmpty && prefs.autoOwner == selected }
     var notificationsEnabled:Bool { account != nil && prefs.notifyOwner == selected }
+    func setNotifications(_ enabled:Bool) {
+        let allowed = enabled && account != nil
+        prefs.notifyOwner = allowed ? selected : ""
+        prefs.noticeToken = allowed ? UUID().uuidString : nil
+        prefs.notificationCounts = allowed ? inbox : nil
+        InboxDelegate.clearRead(InboxCounts())
+    }
     func scheduleRefresh() {
         let scheduler = BGTaskScheduler.shared
         scheduler.cancel(taskRequestWithIdentifier:RefreshPolicy.identifier)
@@ -52,14 +83,20 @@ extension Store {
         backgroundBusy = true
         defer { backgroundBusy = false; scheduleRefresh() }
         if notificationsEnabled {
-            let before = unread
+            let before = inbox
             await updateInbox()
-            if selected == owner && notificationsEnabled && unread > before && UIApplication.shared.applicationState == .background {
+            let current = inbox
+            let labels = ["回复我的","@ 我的","收到的赞"]
+            for kind in current.increases(since:before) {
+                guard !Task.isCancelled,selected == owner,notificationsEnabled,let token = prefs.noticeToken,
+                      UIApplication.shared.applicationState == .background else { break }
                 let content = UNMutableNotificationContent()
-                content.title = "贴吧 Lite"; content.body = "有 \(unread) 条未读消息"
+                content.title = labels[kind]; content.body = "有 \(current.values[kind]) 条未读消息"
+                content.userInfo = ["kind":kind,"session":token]
                 content.sound = .default
-                let request = UNNotificationRequest(identifier:"tieba-inbox",content:content,trigger:nil)
+                let request = UNNotificationRequest(identifier:InboxDelegate.identifier(kind),content:content,trigger:nil)
                 try? await UNUserNotificationCenter.current().add(request)
+                if prefs.noticeToken != token { InboxDelegate.clearRead(InboxCounts()); break }
             }
         }
         let now = Date(), day = RefreshPolicy.dateToken(Date())

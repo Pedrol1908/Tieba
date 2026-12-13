@@ -193,7 +193,7 @@ private struct LinkPreviewCard:View {
                 try await Task.sleep(for:.milliseconds(350))
                 switch entry {
                 case let .thread(id,_,_):
-                    let result = try await store.client.thread(id,pid:"",page:1,authorOnly:false,order:0)
+                    let result = try await store.client.thread(id,pid:"",page:0,authorOnly:false,order:0)
                     try Task.checkCancellation()
                     story = result.story
                 case .forum(let name):

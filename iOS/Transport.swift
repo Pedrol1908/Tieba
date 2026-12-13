@@ -477,8 +477,10 @@ extension Client {
         _ = try await form("/c/c/agree/opAgree",params)
     }
     func bookmark(_ story:Story, mark:String = "") async throws {
+        guard story.tid.number > 0,mark.isEmpty || mark.number > 0 else { throw Failure("收藏位置无效，请重新打开帖子。") }
         if story.collected && mark.isEmpty {
-            _ = try await form("/c/c/post/rmstore",["tid":story.tid,"fid":story.fid,"user_id":account?.id ?? ""])
+            let fid = story.fid.number > 0 ? story.fid : "null"
+            _ = try await form("/c/c/post/rmstore",["tid":story.tid,"fid":fid,"user_id":account?.id ?? ""])
         } else {
             let json = try JSONSerialization.data(withJSONObject:[["tid":story.tid,"pid":mark.or(story.pid).or("0"),"status":1] as Object])
             _ = try await form("/c/c/post/addstore",["data":String(decoding:json,as:UTF8.self)])

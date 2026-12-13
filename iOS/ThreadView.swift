@@ -3,7 +3,8 @@ import SwiftUI
 struct ThreadView:View {
     let tid:String
     let initialPID:String
-    var bookmark = false
+    var saved:SavedLocation?
+    private var bookmark:Bool { saved != nil }
     var initialSub = ""
     var scrollToReplies = false
     var restoredAuthorOnly:Bool?
@@ -52,7 +53,10 @@ struct ThreadView:View {
                     if let story {
                         header(story).id("top")
                         if previous {
-                            Button("加载上一页") { Task { await fetch(max(1,firstPage-1),prepend:true) } }
+                            Button("加载上一页") {
+                                let pn = ThreadStep.displayPage(max(1,firstPage-1),total:total,order:order)
+                                Task { await fetch(pn,prepend:true) }
+                            }
                                 .disabled(loading).frame(maxWidth:.infinity).padding(10)
                         }
                         ForEach(posts) { post in
@@ -98,7 +102,7 @@ struct ThreadView:View {
                 }.frame(maxWidth:840).frame(maxWidth:.infinity)
             }
             .background { ReadingBackground(grouped:false) }
-            .refreshable { await fetch(1) }
+            .refreshable { await fetch(0) }
             .onChange(of:target) { _,pid in
                 if !pid.isEmpty {
                     Task { @MainActor in
@@ -107,21 +111,36 @@ struct ThreadView:View {
                     }
                 }
             }
-            .onChange(of:order) { _,_ in guard story != nil else { return }; Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
-            .onChange(of:authorOnly) { _,_ in guard story != nil else { return }; Task { await fetch(1); reader.scrollTo("top",anchor:.top) } }
+            .onChange(of:order) { _,_ in guard story != nil else { return }; Task { await fetch(0); reader.scrollTo("top",anchor:.top) } }
+            .onChange(of:authorOnly) { _,_ in guard story != nil else { return }; Task { await fetch(0); reader.scrollTo("top",anchor:.top) } }
             .alert(jumpPage ? "跳转页码" : "跳转楼层",isPresented:$jump) {
                 TextField(jumpPage ? "1 到 \(total)" : "输入楼层",text:$jumpText).keyboardType(.numberPad)
                 Button("取消",role:.cancel) {}
                 Button("跳转") {
                     let number = jumpText.number
                     guard number > 0 && number <= 10_000_000 else { store.alert = "请输入有效数字"; return }
-                    if jumpPage { Task { await fetch(min(number,total)); reader.scrollTo("top",anchor:.top) } }
+                    if jumpPage {
+                        let pn = number == 1 ? 0 : ThreadStep.displayPage(min(number,total),total:total,order:order)
+                        Task { await fetch(pn); reader.scrollTo("top",anchor:.top) }
+                    }
                     else if let post = posts.first(where:{ $0.floor == number }) { target = post.id; reader.scrollTo(post.id,anchor:.top) }
-                    else { Task { await fetch((number-1)/15+1,floor:number) } }
+                    else if order == 2 { store.alert = "请切换到正序或倒序，再按楼层跳转。" }
+                    else { Task { await fetch(0,floor:number) } }
                 }
             }
         }
-        .safeAreaInset(edge:.bottom) { if let story { controls(story) } }
+        .safeAreaInset(edge:.bottom) {
+            if let story {
+                VStack(spacing:0) {
+                    if let saved,saved.canJump,story.collected,target != saved.latest {
+                        Button("已更新到第 \(saved.floor) 楼，查看最新回复",systemImage:"arrow.down.to.line") {
+                            store.path.append(.thread(tid,saved.latest))
+                        }.font(.footnote).padding(.vertical,8).frame(maxWidth:.infinity).background(.bar)
+                    }
+                    controls(story)
+                }
+            }
+        }
         .onChange(of:store.prefs.blacklist) { _,_ in revealed.removeAll() }
         .navigationTitle(story?.bar.barLabel.or("帖子详情") ?? "帖子详情").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement:.topBarTrailing) { options } }
@@ -146,8 +165,8 @@ struct ThreadView:View {
                 authorOnly = restoredAuthorOnly ?? (bookmark ? store.prefs.bookmarkLZ : (!anchored && store.prefs.lz))
             }
             if story == nil {
-                await fetch(1,pid:initialPID,sub:initialSub,first:true)
-            } else { await fetch(page,pid:active) }
+                await fetch(0,pid:initialPID,sub:initialSub,first:true)
+            } else { await fetch(0,pid:active) }
             if !Task.isCancelled && story != nil && issue.isEmpty { loadedRevision = version }
         }
         .onDisappear { if let story { record(story) } }
@@ -264,9 +283,11 @@ struct ThreadView:View {
             defer { mutatingStory = false }
             do {
                 if bookmark {
-                    try await store.client.bookmark(current)
+                    let mark = !current.collected && active.number > 0 ? active : ""
+                    try await store.client.bookmark(current,mark:mark)
                     story?.collected.toggle()
-                    story?.mark = current.collected ? "" : current.pid
+                    story?.mark = current.collected ? "" : mark.or(current.pid)
+                    store.revision += 1
                 }
                 else {
                     try await store.client.agree(current,undo:current.liked)
@@ -295,8 +316,13 @@ struct ThreadView:View {
             else if append { step = .forward(nextID) }
             else if prepend { step = .backward(posts.first(where:{ $0.floor != 1 })?.id ?? "") }
             else { step = first && bookmark ? .bookmark : .open }
-            let response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,floor:floor,
+            let response:ThreadResult
+            if floor > 0 {
+                response = try await store.client.locateFloor(floor,in:tid,total:total,authorOnly:authorOnly,order:order,forumID:story?.fid ?? "")
+            } else {
+                response = try await store.client.thread(tid,pid:pid,page:pn,authorOnly:authorOnly,order:order,
                                                          step:step,forumID:story?.fid ?? "")
+            }
             try Task.checkCancellation()
             guard token == requestID else { return }
             latestNote = ""
@@ -350,7 +376,10 @@ struct ThreadView:View {
                     target = focus.id; active = focus.id
                 } else if let parent = posts.first(where:{ $0.children.contains(where: { $0.id == pid }) }) {
                     target = parent.id; active = parent.id; show(parent,sub:pid)
-                } else { notice = "已载入附近的楼层，目标回复可能不可见。" }
+                } else {
+                    notice = "已载入附近的楼层，目标回复可能不可见。"
+                    store.alert = authorOnly ? "当前只看楼主。可关闭筛选后再查找这条回复。" : notice
+                }
             }
             if !append { record(response.story) }
         } catch {

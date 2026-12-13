@@ -25,7 +25,7 @@ import Foundation
             guard let story = first.stories.first else { return 0 }
             let next = try await guest.load(feed,cursor:first.next)
             print("ThreadList",next.stories.count)
-            let thread = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0)
+            let thread = try await guest.thread(story.tid,pid:"",page:0,authorOnly:false,order:0)
             print("PbPage",thread.comments.count)
             if let target = thread.comments.first(where:{ $0.floor > 1 && $0.author.id != thread.story.author.id }) {
                 await check("PbPage by post ID") {
@@ -33,12 +33,12 @@ import Foundation
                     return located.comments.filter { $0.id == target.id && $0.floor == target.floor }.count
                 }
                 await check("PbPage by floor") {
-                    let located = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:0,floor:target.floor)
+                    let located = try await guest.locateFloor(target.floor,in:story.tid,total:thread.total,authorOnly:false,order:0,forumID:thread.story.fid)
                     return located.comments.filter { $0.id == target.id }.count
                 }
             }
             await check("PbPage author only") {
-                let filtered = try await guest.thread(story.tid,pid:"",page:1,authorOnly:true,order:0)
+                let filtered = try await guest.thread(story.tid,pid:"",page:0,authorOnly:true,order:0)
                 let uid = filtered.story.author.id
                 guard uid.number > 0 && filtered.comments.allSatisfy({ $0.author.id == uid }) else { return 0 }
                 return filtered.comments.count
@@ -56,13 +56,59 @@ import Foundation
                             return back.comments.filter { shown.contains($0.id) }.count
                         }
                     }
-                    return next.comments.filter { !shown.contains($0.id) }.count
+                    if next.more {
+                        await check("PbPage consecutive third page") {
+                            let third = try await guest.thread(story.tid,pid:"",page:3,authorOnly:false,order:0,
+                                                               step:.forward(next.nextID),forumID:thread.story.fid)
+                            let last = next.comments.map(\.floor).max() ?? 0
+                            return third.comments.filter { $0.floor > last && !shown.contains($0.id) }.count
+                        }
+                    }
+                    let last = thread.comments.map(\.floor).max() ?? 0
+                    return next.comments.filter { $0.floor > last && !shown.contains($0.id) }.count
+                }
+            }
+            if thread.total > 12 {
+                await check("PbPage latest at end") {
+                    let end = try await guest.thread(story.tid,pid:"",page:thread.total,authorOnly:false,order:0)
+                    guard let last = end.comments.last,last.floor > 1 else { return 0 }
+                    let delta = try await guest.thread(story.tid,pid:"",page:0,authorOnly:false,order:0,
+                                                       step:.latest(last.id),forumID:thread.story.fid)
+                    print("LATEST new rows",delta.comments.count)
+                    return delta.comments.allSatisfy({ $0.floor > last.floor }) ? 1 : 0
+                }
+                await check("PbPage distant floor") {
+                    let sample = try await guest.thread(story.tid,pid:"",page:thread.total/3,authorOnly:false,order:0)
+                    guard let item = sample.comments.first(where:{ $0.floor > 1 }) else { return 0 }
+                    let found = try await guest.locateFloor(item.floor,in:story.tid,total:thread.total,authorOnly:false,order:0,
+                                                           forumID:thread.story.fid)
+                    print("DISTANT expected",sample.page,"located",found.page,"estimated",(item.floor-1)/15+1)
+                    return found.comments.filter { $0.floor == item.floor && $0.id == item.id }.count
                 }
             }
             await check("PbPage descending") {
-                let descending = try await guest.thread(story.tid,pid:"",page:1,authorOnly:false,order:1)
+                let descending = try await guest.thread(story.tid,pid:"",page:0,authorOnly:false,order:1)
                 let numbers = descending.comments.map(\.floor).filter { $0 > 1 }
                 print("DESC current",descending.page,"total",descending.total,"more",descending.more)
+                if thread.total > 3 {
+                    guard descending.more,(numbers.first ?? 0) > (thread.comments.map(\.floor).max() ?? 0) else { return 0 }
+                    await check("PbPage descending second and third pages") {
+                        var current = descending
+                        var newRows = 0
+                        for index in 2...3 {
+                            let last = current.comments.map(\.floor).filter { $0 > 1 }.min() ?? 0
+                            let pn = ThreadStep.nextPage(current.page,total:current.total,order:1)
+                            let page = try await guest.thread(story.tid,pid:"",page:pn,authorOnly:false,order:1,
+                                                              step:.forward(current.nextID),forumID:thread.story.fid)
+                            let rows = page.comments.map(\.floor).filter { $0 > 1 }
+                            print("DESC next",page.page,"rows",rows.count)
+                            guard index == page.page,!rows.isEmpty,rows.allSatisfy({ $0 < last }),rows == rows.sorted(by:>) else { return 0 }
+                            current = page
+                            newRows += rows.count
+                        }
+                        return newRows
+                    }
+                }
                 return numbers == numbers.sorted(by:>) ? numbers.count : 0
             }
             await check("Photo gallery") {

@@ -68,6 +68,20 @@ final class TiebaUITests:XCTestCase {
         tap(black)
         XCTAssertTrue(black.isSelected)
     }
+    func testSharePreviewOpensForumAndReturns() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "preview"
+        app.launch()
+        let card = element(app,"link.open")
+        tap(card)
+        XCTAssertTrue(app.navigationBars["苹果吧"].waitForExistence(timeout:25))
+        let row = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "story.open.")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:40))
+        back(app)
+        XCTAssertTrue(card.waitForExistence(timeout:20))
+    }
     func testSettingsSubpagesAndReturnToAccount() {
         let app = launch()
         tap(app.tabBars.buttons["我的"])

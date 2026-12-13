@@ -210,7 +210,7 @@ struct FeedView: View {
                             if item.blocked {
                                 BlockNotice(text:"已按屏蔽规则折叠")
                             } else {
-                                StoryCard(story:item.story,dual:dual,bookmark:feed == .bookmarks,onFeedback:{ feedback = item.story })
+                                StoryCard(story:item.story,dual:dual,onFeedback:{ feedback = item.story })
                             }
                         }
                     }.padding(.horizontal,dual ? 10 : 12)
@@ -365,8 +365,9 @@ private struct FeedbackView:View {
 struct StoryCard: View {
     let story:Story
     var dual = false
-    var bookmark = false
     var onFeedback:()->Void = {}
+    @State private var remove = false
+    @State private var removing = false
     @EnvironmentObject private var store:Store
     var body: some View {
         VStack(alignment:.leading,spacing:store.prefs.compact ? 5 : 10) {
@@ -388,6 +389,18 @@ struct StoryCard: View {
                 }
             }
             if dual { barLink }
+            if let saved = story.saved {
+                HStack {
+                    if saved.deleted { LabelPill(text:"原帖已删除",color:.secondary) }
+                    else if saved.updated { LabelPill(text:"更新到 \(saved.floor) 楼") }
+                    Spacer()
+                    if removing { ProgressView() }
+                    else if store.canWrite {
+                        Button("取消收藏",systemImage:"star.slash") { remove = true }
+                            .font(.caption).labelStyle(.iconOnly).accessibilityIdentifier("bookmark.remove")
+                    }
+                }
+            }
             Button { openStory() } label: {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:6) {
@@ -403,7 +416,7 @@ struct StoryCard: View {
                             .foregroundStyle(.secondary).lineLimit(dual ? 2 : 3).multilineTextAlignment(.leading)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("story.open." + story.tid)
+            }.buttonStyle(.plain).disabled(story.saved?.deleted == true).accessibilityIdentifier("story.open." + story.tid)
             if store.prefs.showPictures && !store.prefs.compact && store.prefs.collapseMedia != true {
                 if let url = story.video.secureURL {
                     PlayerView(url:url)
@@ -415,7 +428,7 @@ struct StoryCard: View {
             HStack(spacing:dual ? 10 : 22) {
                 if !dual && story.views > 0 { Label(story.views.brief,systemImage:"eye") }
                 Button {
-                    if story.isReply || bookmark { openStory() }
+                    if story.isReply || story.saved != nil { openStory() }
                     else { store.path.append(.replies(story.tid)) }
                 } label: {
                     Label(story.replies.brief,systemImage:"bubble.left").frame(minHeight:32).contentShape(Rectangle())
@@ -427,13 +440,25 @@ struct StoryCard: View {
                         if !dual { Image(systemName:"chevron.right").font(.caption2) }
                     }.frame(minHeight:32).contentShape(Rectangle())
                 }
-            }.buttonStyle(.plain).foregroundStyle(.secondary).font(.caption)
+            }.buttonStyle(.plain).foregroundStyle(.secondary).font(.caption).disabled(story.saved?.deleted == true)
         }
         .padding(dual ? 11 : 15)
         .background { ReadingCard() }
         .contextMenu {
-            Button("打开帖子",systemImage:"arrow.up.right") { openStory() }
-            if let link = story.link.secureURL { ShareLink(item:link) }
+            if story.saved?.deleted != true {
+                Button("打开帖子",systemImage:"arrow.up.right") { openStory() }
+                if let link = story.link.secureURL { ShareLink(item:link) }
+            }
+            if let saved = story.saved {
+                if saved.canJump {
+                    Button("跳到第 \(saved.floor) 楼",systemImage:"arrow.down.to.line") {
+                        store.path.append(.thread(story.tid,saved.latest))
+                    }
+                }
+                if store.canWrite {
+                    Button("取消收藏",systemImage:"star.slash",role:.destructive) { remove = true }.disabled(removing)
+                }
+            }
             Button("复制标题",systemImage:"doc.on.doc") { UIPasteboard.general.string = story.title }
             if story.isReply {
                 Button("查看原帖",systemImage:"text.bubble") { store.path.append(.thread(story.tid,"")) }
@@ -447,10 +472,28 @@ struct StoryCard: View {
                     if !store.prefs.blacklist.bars.contains(story.bar) { store.prefs.blacklist.bars.append(story.bar) }
                 }
             }
-        }
+        }.confirmationDialog("从当前账号的收藏中移除这条记录？",isPresented:$remove,titleVisibility:.visible) {
+            Button("取消收藏",role:.destructive) {
+                guard store.canWrite,story.saved != nil,!removing else { return }
+                removing = true
+                let owner = store.selected
+                Task {
+                    defer { removing = false }
+                    guard store.selected == owner else { return }
+                    do {
+                        try await store.client.bookmark(story)
+                        if owner == store.selected { store.revision += 1 }
+                    } catch { if owner == store.selected { store.alert = error.localizedDescription } }
+                }
+            }
+            Button("保留",role:.cancel) {}
+        } message: { Text(story.title) }
     }
     func openStory() {
-        if bookmark { store.path.append(.savedThread(story.tid,story.pid)) }
+        if let saved = story.saved {
+            guard !saved.deleted else { return }
+            store.path.append(.savedThread(story.tid,saved))
+        }
         else { store.open(story) }
     }
     @ViewBuilder var barLink: some View {

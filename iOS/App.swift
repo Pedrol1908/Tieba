@@ -4,7 +4,7 @@ import Security
 import Network
 
 enum Route: Hashable {
-    case bar(String), thread(String,String), savedThread(String,String), profile(String), analysis(String), contacts(String,Bool), bars(String)
+    case bar(String), thread(String,String), savedThread(String,SavedLocation), profile(String), analysis(String), contacts(String,Bool), bars(String)
     case search(String,String), topics, list(Feed,String), settings, accounts, history, filters, sign, toolbox
     case nested(String,String,String), replies(String), nickname(String), inbox(Int), theme, palette, icons
     case resumed(String,String,Bool)
@@ -40,6 +40,8 @@ struct Preferences: Codable {
         slowSign == true ? Double(Int.random(in:3500..<8000))/1000 : max(1,min(30,signDelay))
     }
     var previousSignDays:[String:String]?
+    var noticeToken:String?
+    var notificationCounts:InboxCounts?
     var darkenImages = true, showUsername = false, showRecent = true, blockVideos = false
     var onlyFollowing = false, refreshButton = false, stickySort = 0, barSort = 0
     var bookmarkLZ = true, bookmarkDescending = false, browser = 0, showRecommended = true
@@ -106,7 +108,9 @@ enum Local {
     var published:EntryPoint?
     @Published var alert = ""
     @Published var revision = 0
-    @Published var unread = 0
+    @Published var inbox = InboxCounts()
+    var unread:Int { inbox.total }
+    private var inboxRequest = UUID()
     @Published var lastBackgroundError = ""
     @Published var backgroundBusy = false
     @Published var checkingSession = false
@@ -147,6 +151,10 @@ enum Local {
             prefs.hiddenTabs = SectionTab.allCases.filter { !visible.contains($0) }
         }
         prefs.tabs = (prefs.tabs + SectionTab.allCases).unique()
+        if notificationsEnabled {
+            if prefs.noticeToken == nil { prefs.noticeToken = UUID().uuidString }
+            inbox = prefs.notificationCounts ?? InboxCounts()
+        }
         tab = prefs.homepage.resolved(in:tabs)
         homeSection = homePages.first ?? .topics
         network.pathUpdateHandler = { [weak self] path in
@@ -165,11 +173,13 @@ enum Local {
             if !selected.isEmpty { days[selected] = prefs.lastAutoDay }
             prefs.previousSignDays = days.filter { pair in accounts.contains { $0.id == pair.key } }
             prefs.lastAutoDay = days[id] ?? ""
-            prefs.autoOwner = ""; prefs.notifyOwner = ""; prefs.autoReport = ""; sessionNote = ""
+            prefs.autoOwner = ""; prefs.autoReport = ""; sessionNote = ""
+            setNotifications(false)
         }
         selected = id
         UserDefaults.standard.set(id,forKey:"selectedID")
-        unread = 0
+        inboxRequest = UUID()
+        inbox = prefs.notificationCounts ?? InboxCounts()
         path = []
         tab = SectionTab.me.resolved(in:tabs)
         homeSection = homePages.first ?? .topics
@@ -336,15 +346,22 @@ enum Local {
     }
     func updateInbox() async {
         guard let a = account else { return }
-        if let d = try? await client.form("/c/s/msg",["bookmark":"1"]), selected == a.id {
-            let m = d["message"].present ? d["message"] : d
-            unread = m["replyme"].int + m["atme"].int + m["agreeme"].int
+        let request = UUID()
+        inboxRequest = request
+        if let d = try? await client.form("/c/s/msg",["bookmark":"1"]),selected == a.id,
+           inboxRequest == request,!Task.isCancelled,let current = InboxCounts.read(d) {
+            inbox = current
+            if notificationsEnabled {
+                prefs.notificationCounts = current
+                InboxDelegate.clearRead(current)
+            }
         }
     }
 }
 
 @main struct TiebaApp: App {
     @StateObject private var store = Store.shared
+    init() { InboxDelegate.install() }
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -433,7 +450,7 @@ struct RootView: View {
                 }
             case "nested":
                 if let first = try? await store.client.load(.forum("苹果",0,-1),cursor:Cursor()).stories.first,
-                   let thread = try? await store.client.thread(first.tid,pid:"",page:1,authorOnly:false,order:0),
+                   let thread = try? await store.client.thread(first.tid,pid:"",page:0,authorOnly:false,order:0),
                    let post = thread.comments.first(where: { $0.count > 0 }),
                    let child = try? await store.client.subcomments(thread.story,post:post.id,sub:"",page:1).children.first {
                     store.path = [.nested(first.tid,post.id,child.id)]
@@ -472,7 +489,7 @@ struct RootView: View {
         case .replies(let tid): ThreadView(tid:tid,initialPID:"",scrollToReplies:true).id(route)
         case .resumed(let tid,let pid,let lz): ThreadView(tid:tid,initialPID:pid,restoredAuthorOnly:lz).id(route)
         case .nested(let tid,let pid,let sub): ThreadView(tid:tid,initialPID:pid,initialSub:sub).id(route)
-        case .savedThread(let tid,let pid): ThreadView(tid:tid,initialPID:pid,bookmark:true)
+        case .savedThread(let tid,let location): ThreadView(tid:tid,initialPID:location.mark,saved:location).id(route)
         case .profile(let uid): ProfileView(uid:uid)
         case .analysis(let uid): AnalysisView(uid:uid)
         case .contacts(let uid,let fans): ContactsView(uid:uid,fans:fans)

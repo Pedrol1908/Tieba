@@ -1,6 +1,17 @@
 import Foundation
 
 func testUpdates(_ wire:Wire) throws {
+    let oldCounts = InboxCounts(replies:4,mentions:1,likes:2)
+    let newCounts = InboxCounts.read(Node(["message":["replyme":"1","atme":"3","agreeme":"3"]]))!
+    precondition(oldCounts.total == newCounts.total && newCounts.increases(since:oldCounts) == [1,2])
+    precondition(oldCounts.increases(since:newCounts) == [0] && newCounts.increases(since:newCounts).isEmpty)
+    precondition(InboxCounts.read(Node(["replyme":-1])) == nil)
+    precondition(InboxCounts.read(Node(["atme":String(Int.max)])) == nil && InboxCounts.read(Node()) == nil)
+    precondition(InboxCounts.destination(kind:1,token:"now",active:"now") == .messages(1))
+    precondition(InboxCounts.destination(kind:0,token:"old",active:"now") == nil)
+    precondition(InboxCounts.destination(kind:3,token:"now",active:"now") == nil)
+    precondition(InboxCounts.destination(kind:0,token:"",active:nil) == nil)
+    print("PASS: separate inbox counts, unchanged total, invalid payloads and stale notification destinations")
     testThemePalette()
     try testGallery()
     let account = Account(id:"1",bduss:"fake",stoken:"test-token")

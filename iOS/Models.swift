@@ -380,7 +380,44 @@ struct DislikeReason:Identifiable,Hashable {
     }
 }
 
+struct InboxCounts:Codable,Equatable {
+    var replies = 0, mentions = 0, likes = 0
+    var total:Int { replies + mentions + likes }
+    static func read(_ response:Node) -> Self? {
+        let m = response["message"].present ? response["message"] : response
+        let fields = ["replyme","atme","agreeme"]
+        guard fields.contains(where:{ m[$0].present }) else { return nil }
+        for key in fields where m[key].present {
+            guard let count = Int32(m[key].value),count >= 0 else { return nil }
+        }
+        return InboxCounts(replies:m["replyme"].int,mentions:m["atme"].int,likes:m["agreeme"].int)
+    }
+    var values:[Int] { [replies,mentions,likes] }
+    func increases(since old:Self) -> [Int] {
+        let before = old.values,after = values
+        return after.indices.filter { after[$0] > before[$0] }
+    }
+    static func destination(kind:Int,token:String,active:String?) -> EntryPoint? {
+        guard (0...2).contains(kind),!token.isEmpty,token == active else { return nil }
+        return .messages(kind)
+    }
+}
+
+struct SavedLocation:Hashable {
+    let mark:String, latest:String
+    let floor:Int, deleted:Bool, updated:Bool
+    init(_ row:Node) {
+        mark = row["mark_pid"].int > 0 ? row["mark_pid"].value : ""
+        latest = row["max_pid"].int > 0 ? row["max_pid"].value : ""
+        floor = max(0,row["post_no"].int)
+        deleted = row["is_deleted"].yes
+        updated = !deleted && row["count"].int > 0 && floor > 0
+    }
+    var canJump:Bool { updated && !latest.isEmpty && latest != mark }
+}
+
 struct Story: Identifiable {
+    var saved:SavedLocation?
     var reasons:[DislikeReason] = []
     var tid = "", pid = "", fid = "", bar = "", title = "", detail = "", video = "", cover = ""
     var author = Member(), pictures: [String] = []
@@ -451,6 +488,16 @@ struct Story: Identifiable {
         mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
         ballot = Ballot(n["poll_info"])
+    }
+    static func bookmark(_ row:Node) -> Story {
+        let location = SavedLocation(row)
+        var story = Story(row)
+        story.saved = location
+        story.collected = true
+        story.pid = location.mark
+        story.mark = location.mark
+        if location.deleted { story.pictures = []; story.video = ""; story.detail = "" }
+        return story
     }
     static func mirrorReply(_ row:Node,author:Member) -> Story? {
         // UserReplyMapper.kt: postId is the thread's first post. cid is the reply, not a nested flag.
