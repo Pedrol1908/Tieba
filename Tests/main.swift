@@ -30,6 +30,7 @@ print("PASS: 25 RPCs, 360 messages, Unicode, unknown fields, packed numbers, 64-
 try testModels(wire)
 try testUpdates(wire)
 try testDiscovery()
+try testForumPreferencesAndLikes()
 testNavigationAndImages()
 try testReadingAndUpload()
 try testWallpapers()

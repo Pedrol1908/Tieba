@@ -47,19 +47,40 @@ struct HomeView: View {
 struct ForumView: View {
     let name:String
     @EnvironmentObject var store:Store
-    @State private var sort = 0
-    @State private var cid = -1
+    @State private var selectedSort:Int?
+    @State private var category = 0
     @State private var extra:Feed?
     @State private var bar:Bar?
     @State private var categories:[String:Int] = [:]
-    @State private var tabs:[Node] = []
+    @State private var tabs:[ForumTab] = []
     @State private var busy = false
-    @State private var configured = false
     @State private var loadedRevision = ""
     @State private var forumTBS = ""
     @State private var reload = 0
     @State private var needsRefresh = false
-    private var feed:Feed { extra ?? .forum(name,sort,cid) }
+    private var sort:Int { selectedSort ?? store.forumOrders.order(for:name,default:store.prefs.stickySort) }
+    private var feed:Feed { extra ?? .forum(name,sort,sort == -1 ? category : -1) }
+    private func order(_ value:Int?,category:Int = 0) {
+        selectedSort = value
+        self.category = category
+        extra = nil
+        if store.prefs.history && !store.prefs.privateHistory && (value == nil || value == 0 || value == 1) {
+            store.forumOrders[name] = value
+        }
+    }
+    @ViewBuilder private func tabMenu(_ bar:Bar) -> some View {
+        ForEach(tabs) { tab in
+            if tab.sorts.isEmpty {
+                Button(tab.title) { extra = .tab(name,bar.id,tab,tab.initialSort) }
+            } else {
+                Menu(tab.title) {
+                    ForEach(tab.sorts) { option in
+                        Button(option.title) { extra = .tab(name,bar.id,tab,option.id) }
+                    }
+                }
+            }
+        }
+    }
     var body: some View {
         FeedView(feed:feed,header:bar,onBatch:{ batch in
             if let b = batch.forum,!busy {
@@ -69,7 +90,7 @@ struct ForumView: View {
                 loadedRevision = store.forumRevision
                 needsRefresh = false
                 categories = batch.categories
-                tabs = batch.tabs
+                tabs = batch.forumTabs
             }
         },onCommand:action,forumBusy:busy,refreshForum:needsRefresh ? refresh : nil)
         .id(feed).id(reload)
@@ -83,29 +104,23 @@ struct ForumView: View {
                 }
                 Menu {
                     Section("排序") {
-                        Button("回复时间",systemImage:"clock") { sort = 0; cid = -1; extra = nil }
-                        Button("发布时间",systemImage:"calendar") { sort = 1; cid = -1; extra = nil }
+                        Button("回复时间",systemImage:"clock") { order(0) }
+                        Button("发布时间",systemImage:"calendar") { order(1) }
+                        if store.forumOrders[name] != nil && store.prefs.history && !store.prefs.privateHistory {
+                            Button("恢复默认排序",systemImage:"arrow.uturn.backward") { order(nil) }
+                        }
                         if store.account != nil {
-                            Button("仅看关注",systemImage:"person.2") { sort = 2; cid = -1; extra = nil }
+                            Button("仅看关注",systemImage:"person.2") { order(2) }
                         }
                         Menu("精品",systemImage:"star") {
-                            Button("全部精品") { sort = -1; cid = 0; extra = nil }
+                            Button("全部精品") { order(-1) }
                             ForEach(categories.keys.sorted(),id:\.self) { key in
                                 if let value = categories[key], value > 0 {
-                                    Button(key) { sort = -1; cid = value; extra = nil }
+                                    Button(key) { order(-1,category:value) }
                                 }
                             }
                         }
-                        if let bar {
-                            ForEach(tabs.indices,id:\.self) { i in
-                                let t = tabs[i]
-                                if t["isGeneralTab"].yes {
-                                    Button(t["tabName"].value) {
-                                        extra = .tab(name,bar.id,t["tabName"].value,t["tabId"].int,t["tabType"].int,0)
-                                    }
-                                }
-                            }
-                        }
+                        if let bar { tabMenu(bar) }
                     }
                     Toggle("双列浏览",isOn:$store.prefs.twoColumns)
                     if let bar {
@@ -122,14 +137,10 @@ struct ForumView: View {
                     }
                     if let url = "https://tieba.baidu.com/f?kw=\(name.encoded)".secureURL { ShareLink(item:url) }
                 } label:{ Image(systemName:"ellipsis") }.disabled(busy)
+                    .accessibilityLabel("吧页选项").accessibilityIdentifier("forum.options")
             }
         }
         .onAppear {
-            if !configured {
-                configured = true
-                sort = store.prefs.stickySort
-                cid = sort == -1 ? 0 : -1
-            }
             if bar != nil && loadedRevision != store.forumRevision { needsRefresh = true }
         }
         .onChange(of:store.forumRevision) { _,value in
@@ -214,11 +225,13 @@ struct ForumControls:View {
                 Spacer(minLength:0)
                 Button("取消关注") { pending = command(.unfollow) }
                     .buttonStyle(.bordered).accessibilityIdentifier("forum.unfollow")
-                    .confirmationDialog("取消关注\(pending?.forum.name.barLabel ?? "")？",
+                    .alert("取消关注\(pending?.forum.name.barLabel ?? "")？",
                         isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
-                        titleVisibility:.visible,presenting:pending) { selected in
+                        presenting:pending) { selected in
                             Button("确认取消关注",role:.destructive) { perform(selected) }
                             Button("保留关注",role:.cancel) {}
+                        } message: { _ in
+                            Text("取消关注可能影响等级和连续签到记录。")
                         }
             } else {
                 Button("关注本吧",systemImage:"person.badge.plus") { perform(command(.follow)) }
@@ -308,7 +321,8 @@ struct FeedView: View {
                             if item.blocked {
                                 BlockNotice(text:"已按屏蔽规则折叠")
                             } else {
-                                StoryCard(story:item.story,dual:dual,onFeedback:{ feedback = item.story })
+                                StoryCard(story:item.story,dual:dual,allowLike:feed.allowsThreadLikes,
+                                          onFeedback:{ feedback = item.story })
                             }
                         }
                     }.padding(.horizontal,dual ? 10 : 12)
@@ -355,6 +369,9 @@ struct FeedView: View {
                     }
                     if case .forum(_,let sort,let cid) = feed {
                         LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
+                    } else if case .tab(_,_,let tab,let sort) = feed {
+                        let label = tab.sorts.first { $0.id == sort }?.title
+                        LabelPill(text:tab.title + (label.map { " · " + $0 } ?? ""))
                     }
                 }
             }.buttonStyle(.plain)
@@ -428,13 +445,17 @@ struct FeedView: View {
                 following = Set(forums.map(\.id))
                 if forums.isEmpty { throw Failure("请先关注贴吧，或在屏蔽管理中关闭只推荐已关注的吧。") }
             }
+            let likesVersion = store.threadLikes.version
             let response = try await client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
             try Task.checkCancellation()
             guard token == id,client.account?.id == store.account?.id else { return }
             if let scope,scope.revision != store.followedRevision { return }
+            if feed.allowsThreadLikes && likesVersion > 0 {
+                store.threadLikes.received(response.stories,startedAt:likesVersion)
+            }
             let updated = reset ? response.stories : (rows + response.stories).unique()
             cursor = response.next
-            if !reset && updated.count == rows.count && cursor.pending.isEmpty && feed != .messages(2) { cursor.hasMore = false }
+            if !reset && updated.count == rows.count && cursor.pending.isEmpty && !feed.hasIndependentCursor { cursor.hasMore = false }
             rows = updated
             note = response.note
             if reset { topics = response.topics; hotTabs = response.tabs }
@@ -491,9 +512,61 @@ private struct FeedbackView:View {
     }
 }
 
+struct ThreadLikeButton:View {
+    let story:Story
+    @EnvironmentObject private var store:Store
+    var body:some View {
+        ThreadLikeControl(tid:story.tid,value:store.threadLikes.value(story)) {
+            store.reactToThread(story)
+        }.disabled(!store.canWrite || !story.isThreadTarget)
+    }
+}
+
+struct ThreadLikeControl:View {
+    let tid:String
+    let value:ThreadLikes.Value
+    let perform:()->Void
+    var body:some View {
+        Button(action:perform) {
+            Group {
+                if value.pending { ProgressView().controlSize(.small) }
+                else if value.needsRefresh { Label("待核对",systemImage:"arrow.clockwise") }
+                else {
+                    Label(value.count.brief,systemImage:value.liked ? "hand.thumbsup.fill":"hand.thumbsup")
+                        .foregroundStyle(value.liked ? Color.accentColor : Color.secondary)
+                }
+            }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(value.needsRefresh ? "请刷新核对点赞状态" : (value.liked ? "取消点赞" : "点赞"))
+        .accessibilityValue(value.pending ? "处理中" : "\(value.count) 个赞")
+        .accessibilityIdentifier("story.like." + tid)
+        .disabled(!value.enabled)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+struct ThreadLikePreview:View {
+    private let story = Story(Node(["threadId":10,"firstPostId":21,"agreeNum":12]))
+    @State private var likes = ThreadLikes()
+    @State private var attempts = 0
+    var body:some View {
+        VStack(spacing:20) {
+            ThreadLikeControl(tid:story.tid,value:likes.value(story)) {
+                guard likes.begin(story) != nil else { return }
+                attempts += 1
+                likes.finish(story,confirmed:attempts != 3)
+            }
+            Button("刷新模拟结果") { likes.received([story],startedAt:likes.version) }
+                .accessibilityIdentifier("like.fixture.reload")
+        }
+    }
+}
+#endif
+
 struct StoryCard: View {
     let story:Story
     var dual = false
+    var allowLike = false
     var onFeedback:()->Void = {}
     @State private var remove = false
     @State private var removing = false
@@ -567,12 +640,19 @@ struct StoryCard: View {
                 } label: {
                     Label(story.replies.brief,systemImage:"bubble.left").frame(minHeight:32).contentShape(Rectangle())
                 }.accessibilityLabel("查看 \(story.replies) 条回复").accessibilityIdentifier("story.replies." + story.tid)
-                Button { openStory() } label: {
-                    HStack {
-                        Label(story.likes.brief,systemImage:story.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        Spacer(minLength:0)
-                        if !dual { Image(systemName:"chevron.right").font(.caption2) }
-                    }.frame(minHeight:32).contentShape(Rectangle())
+                if allowLike && store.canWrite && story.isThreadTarget {
+                    ThreadLikeButton(story:story)
+                } else {
+                    let likes = store.threadLikes.value(story)
+                    Label(likes.count.brief,systemImage:likes.liked ? "hand.thumbsup.fill":"hand.thumbsup")
+                        .accessibilityLabel("\(likes.count) 个赞")
+                }
+                Spacer(minLength:0)
+                if !dual {
+                    Button { openStory() } label: {
+                        Image(systemName:"chevron.right").font(.caption2)
+                            .frame(width:32,height:32).contentShape(Rectangle())
+                    }.accessibilityLabel("打开帖子")
                 }
             }.buttonStyle(.plain).foregroundStyle(.secondary).font(.caption).disabled(story.saved?.deleted == true)
         }

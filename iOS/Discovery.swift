@@ -290,7 +290,9 @@ struct ForumHub:View {
                                         Label(title.barLabel,systemImage:"clock").font(.subheadline)
                                     }.buttonStyle(.bordered).buttonBorderShape(.capsule).contextMenu {
                                         pinButton(title)
-                                        Button("移除记录",systemImage:"trash",role:.destructive) { store.recent.removeAll { $0 == title } }
+                                        Button("移除记录",systemImage:"trash",role:.destructive) {
+                                            store.recent.removeAll { $0 == title }; store.forumOrders[title] = nil
+                                        }
                                     }
                                 }
                             }
@@ -328,10 +330,13 @@ struct ForumHub:View {
             }
         }.scrollDismissesKeyboard(.interactively)
         .task(id:store.forumRevision) { await load() }.refreshable { await load() }
-        .confirmationDialog("取消关注\(pending?.forum.name.barLabel ?? "")？",
+        .alert("取消关注\(pending?.forum.name.barLabel ?? "")？",
             isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
-            titleVisibility:.visible,presenting:pending) { command in
-                Button("取消关注",role:.destructive) { Task { await unfollow(command) } }
+            presenting:pending) { command in
+                Button("确认取消关注",role:.destructive) { Task { await unfollow(command) } }
+                Button("保留关注",role:.cancel) {}
+            } message: { _ in
+                Text("取消关注可能影响等级和连续签到记录。")
             }
     }
     @ViewBuilder private func barRows(_ bars:[Bar],pinned:Bool) -> some View {

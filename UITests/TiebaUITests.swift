@@ -19,6 +19,29 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testThreadLikeUndoAndFailedWriteRequiresReload() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "like-fixture"
+        app.launch()
+        let button = element(app,"story.like.10")
+        XCTAssertTrue(button.waitForExistence(timeout:35))
+        XCTAssertEqual(button.label,"点赞")
+        XCTAssertEqual(button.value as? String,"12 个赞")
+        tap(button)
+        XCTAssertEqual(button.label,"取消点赞")
+        XCTAssertEqual(button.value as? String,"13 个赞")
+        tap(button)
+        XCTAssertEqual(button.label,"点赞")
+        XCTAssertEqual(button.value as? String,"12 个赞")
+        tap(button)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.label,"请刷新核对点赞状态")
+        tap(element(app,"like.fixture.reload"))
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.value as? String,"12 个赞")
+    }
     func testForumSignedAndUnfollowConfirmation() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -33,7 +56,10 @@ final class TiebaUITests:XCTestCase {
         XCTAssertTrue(element(app,"forum.experience").label.contains("42 / 100"))
         XCTAssertTrue(element(app,"forum.streak").label.contains("7 天"))
         tap(remove)
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["确认取消关注"].exists)
         tap(app.buttons["保留关注"])
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout:10))
         XCTAssertTrue(remove.waitForExistence(timeout:10))
         XCTAssertFalse(follow.exists)
         tap(remove)
@@ -95,6 +121,8 @@ final class TiebaUITests:XCTestCase {
         if !forum.isHittable { app.swipeUp() }
         forum.tap()
         let row = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "story.open.")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:35))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@", "story.like.")).firstMatch.exists)
         tap(row)
         XCTAssertTrue(element(app,"thread.title").waitForExistence(timeout:45))
         back(app)

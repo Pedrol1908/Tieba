@@ -244,6 +244,7 @@ actor FixtureServer {
         print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
         try await testSigning(client:client,locked:locked,guest:guest)
         try await testForum(client:client,locked:locked,guest:guest)
+        try await testForumTabs(client:client,guest:guest)
         try await testContacts(client:client,locked:locked,guest:guest)
         try await testReleaseFallback()
         let total = await server.finish()

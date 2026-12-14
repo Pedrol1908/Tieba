@@ -48,6 +48,8 @@ struct SettingsView:View {
                 Picker("吧内默认排序",selection:$store.prefs.stickySort) {
                     Text("回复时间").tag(0); Text("发布时间").tag(1); Text("精品").tag(-1)
                 }
+                Text("在单个吧选择回复或发布时间后，该吧会记住排序。无痕或关闭历史记录时只在本次生效。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("收藏帖只看楼主",isOn:$store.prefs.bookmarkLZ)
                 Toggle("收藏帖倒序浏览",isOn:$store.prefs.bookmarkDescending)
                 Toggle("同时显示用户名和昵称",isOn:$store.prefs.showUsername)
@@ -129,8 +131,10 @@ struct SettingsView:View {
                 row("关于与致谢","info.circle",.about)
             }
         }.navigationTitle("设置")
-        .confirmationDialog("清空本机浏览、进吧与搜索记录？",isPresented:$clear,titleVisibility:.visible) {
-            Button("清空",role:.destructive) { store.searches = []; store.visits = []; store.recent = [] }
+        .confirmationDialog("清空本机浏览、进吧、各吧排序与搜索记录？",isPresented:$clear,titleVisibility:.visible) {
+            Button("清空",role:.destructive) {
+                store.searches = []; store.visits = []; store.recent = []; store.forumOrders = ForumOrders()
+            }
         }
     }
 }
@@ -203,7 +207,7 @@ struct HistoryView:View {
                     NavigationLink(value: index == 1 ? Route.bar(value) : Route.search("",value)) { Text(value) }
                         .swipeActions {
                             Button("删除",role:.destructive) {
-                                if index == 1 { store.recent.removeAll { $0 == value } }
+                                if index == 1 { store.recent.removeAll { $0 == value }; store.forumOrders[value] = nil }
                                 else { store.searches.removeAll { $0 == value } }
                             }
                         }
@@ -214,7 +218,9 @@ struct HistoryView:View {
         .toolbar { Button("清空",systemImage:"trash") { clear = true } }
         .confirmationDialog("确定清空当前分类？",isPresented:$clear,titleVisibility:.visible) {
             Button("清空",role:.destructive) {
-                if index == 0 { store.visits = [] } else if index == 1 { store.recent = [] } else { store.searches = [] }
+                if index == 0 { store.visits = [] }
+                else if index == 1 { store.recent = []; store.forumOrders = ForumOrders() }
+                else { store.searches = [] }
             }
         }
     }

@@ -27,6 +27,16 @@ import Foundation
                       !bar.liked,!bar.signed,bar.level == 0,bar.streak == 0,bar.rank == 0 else { return 0 }
                 return 1
             }
+            await check("Forum sort by publication time") {
+                let newest = try await guest.load(.forum("苹果",1,-1),cursor:Cursor())
+                guard newest.forum?.id == first.forum?.id else { return 0 }
+                return newest.stories.filter(\.isThreadTarget).count
+            }
+            if let forum = first.forum,let tab = first.forumTabs.first {
+                await check("GeneralTabList first server sort") {
+                    try await guest.load(.tab(forum.name,forum.id,tab,tab.initialSort),cursor:Cursor()).stories.count
+                }
+            } else { print("GeneralTabList no eligible server tab; covered by offline fixtures") }
             guard let story = first.stories.first else { return 0 }
             let next = try await guest.load(feed,cursor:first.next)
             print("ThreadList",next.stories.count)

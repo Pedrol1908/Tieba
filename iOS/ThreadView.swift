@@ -258,44 +258,38 @@ struct ThreadView:View {
                 } label: {
                     Label("写回复",systemImage:"square.and.pencil").frame(maxWidth:.infinity,alignment:.leading)
                 }.buttonStyle(.bordered)
-                Button {
-                    change(current,bookmark:false)
-                } label: { Label(current.likes.brief,systemImage:current.liked ? "hand.thumbsup.fill":"hand.thumbsup") }
-                    .disabled(mutatingStory)
+                ThreadLikeButton(story:current).disabled(mutatingStory || loading)
                 Button(current.collected ? "取消收藏":"收藏",systemImage:current.collected ? "star.fill":"star") {
-                    change(current,bookmark:true)
+                    changeBookmark(current)
                 }.labelStyle(.iconOnly).disabled(mutatingStory)
             } else {
                 Button { authorOnly.toggle() } label: {
                     Label(authorOnly ? "查看全部":"只看楼主",systemImage:authorOnly ? "person.2":"person")
                 }.buttonStyle(.bordered)
                 Spacer()
-                Label(current.likes.brief,systemImage:"hand.thumbsup").font(.subheadline).foregroundStyle(.secondary)
+                Label(current.likes.brief,systemImage:current.liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             Button("\(page)/\(total)") { jumpPage = true; jumpText = ""; jump = true }.font(.footnote.monospacedDigit())
             if let url = current.link.secureURL { ShareLink(item:url).labelStyle(.iconOnly) }
         }.padding(.horizontal,18).padding(.vertical,10)
         .padding(.bottom,store.prefs.liftReplyBar == false ? 0 : 16).background(.bar)
     }
-    func change(_ current:Story,bookmark:Bool) {
-        guard !mutatingStory else { return }
+    func changeBookmark(_ current:Story) {
+        guard !mutatingStory,store.canWrite,current.tid == tid else { return }
+        let session = store.writeSession,client = store.client
+        let mark = !current.collected && active.number > 0 ? active : ""
         mutatingStory = true
         Task {
             defer { mutatingStory = false }
+            guard store.writeSession == session,store.canWrite else { return }
             do {
-                if bookmark {
-                    let mark = !current.collected && active.number > 0 ? active : ""
-                    try await store.client.bookmark(current,mark:mark)
-                    story?.collected.toggle()
-                    story?.mark = current.collected ? "" : mark.or(current.pid)
-                    store.revision += 1
-                }
-                else {
-                    try await store.client.agree(current,undo:current.liked)
-                    story?.liked.toggle()
-                    story?.likes = max(0,current.likes + (current.liked ? -1:1))
-                }
-            } catch { store.alert = error.localizedDescription }
+                try await client.bookmark(current,mark:mark)
+                guard store.writeSession == session,story?.tid == current.tid else { return }
+                story?.collected = !current.collected
+                story?.mark = current.collected ? "" : mark.or(current.pid)
+                store.revision += 1
+            } catch { if store.writeSession == session { store.alert = error.localizedDescription } }
         }
     }
     func show(_ post:Comment,sub:String = "") {
@@ -309,6 +303,7 @@ struct ThreadView:View {
                latest:Bool = false,first:Bool = false) async {
         if loading && (append || prepend) { return }
         let token = UUID()
+        let likesVersion = store.threadLikes.version,owner = store.selected
         requestID = token; loading = true; issue = ""; retryAction = nil
         defer { if token == requestID { loading = false } }
         do {
@@ -325,7 +320,7 @@ struct ThreadView:View {
                                                          step:step,forumID:story?.fid ?? "")
             }
             try Task.checkCancellation()
-            guard token == requestID else { return }
+            guard token == requestID,owner == store.selected else { return }
             latestNote = ""
             if prepend {
                 let oldCount = posts.count
@@ -348,6 +343,7 @@ struct ThreadView:View {
                 posts = response.comments
                 firstPage = response.page
                 previous = response.previous
+                if likesVersion > 0 { store.threadLikes.received([response.story],startedAt:likesVersion) }
                 story = response.story
                 active = ""; target = ""
             }

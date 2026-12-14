@@ -560,6 +560,62 @@ struct RecommendationScope:Hashable {
     }
 }
 
+/// Keep updates for the current account in memory. Reads started before a
+/// confirmation or timeout must not overwrite that newer result.
+struct ThreadLikes {
+    struct Value:Equatable {
+        var liked:Bool
+        var count:Int
+        var pending = false
+        var needsRefresh = false
+        var enabled:Bool { !pending && !needsRefresh }
+    }
+    private struct Entry {
+        let pid:String
+        var version:Int
+        var value:Value
+    }
+    private var entries = [String:Entry]()
+    private(set) var version = 0
+    func value(_ story:Story) -> Value {
+        if let item = entries[story.tid],item.pid == story.pid && story.isThreadTarget { return item.value }
+        return Value(liked:story.liked,count:max(0,story.likes))
+    }
+    mutating func begin(_ story:Story) -> Bool? {
+        guard story.isThreadTarget,entries[story.tid]?.value.pending != true else { return nil }
+        var state = value(story)
+        guard state.enabled else { return nil }
+        state.pending = true
+        version += 1
+        entries[story.tid] = Entry(pid:story.pid,version:version,value:state)
+        return state.liked
+    }
+    mutating func finish(_ story:Story,confirmed:Bool) {
+        guard var item = entries[story.tid],item.pid == story.pid,item.value.pending else { return }
+        item.value.pending = false
+        item.value.needsRefresh = !confirmed
+        if confirmed {
+            item.value.liked.toggle()
+            let count = item.value.count
+            item.value.count = item.value.liked ? (count == Int.max ? count : count + 1) : max(0,count - 1)
+        }
+        version += 1
+        item.version = version
+        entries[story.tid] = item
+    }
+    mutating func received(_ stories:[Story],startedAt:Int) {
+        guard !entries.isEmpty else { return }
+        for row in stories where row.isThreadTarget {
+            guard var item = entries[row.tid],item.pid == row.pid,
+                  !item.value.pending,item.version <= startedAt else { continue }
+            item.value = Value(liked:row.liked,count:max(0,row.likes))
+            version += 1
+            item.version = version
+            entries[row.tid] = item
+        }
+    }
+}
+
 struct Story: Identifiable {
     var saved:SavedLocation?
     var reasons:[DislikeReason] = []
@@ -571,6 +627,10 @@ struct Story: Identifiable {
     var ballot: Ballot?
     var mark = ""
     var eventID = "", parentID = "", subID = "", eventLabel = ""
+    var firstPostID = ""
+    var isThreadTarget:Bool {
+        tid.number > 0 && pid.number > 0 && pid == firstPostID && !isReply && saved == nil && eventID.isEmpty && subID.isEmpty
+    }
     var id: String { eventID.or(tid + (isReply ? ":\(pid)" : "")) }
     var link: String { "https://tieba.baidu.com/p/\(tid)" + (isReply && !pid.isEmpty ? "?pid=\(pid)#\(pid)" : "") }
 
@@ -578,8 +638,10 @@ struct Story: Identifiable {
         let n = item["thread_info"].present ? item["thread_info"] : item
         let main = n["main_post"]
         tid = n.text("thread_id","threadId","tid","id").or(main["tid"].value)
-        pid = n.text("cid","post_id","pid","postId","mark_pid","firstPostId","min_pid")
-        if pid == "0" { pid = n.text("post_id","pid","postId","firstPostId") }
+        pid = n.text("cid","post_id","pid","postId","mark_pid","firstPostId","first_post_id","min_pid")
+        if pid == "0" { pid = n.text("post_id","pid","postId","firstPostId","first_post_id") }
+        firstPostID = n.text("firstPostId","first_post_id")
+        if !reply && firstPostID.number > 0 { pid = firstPostID }
         if reply && n["cid"].int > 0 && !n["threadId"].present {
             let parent = n.text("post_id","pid","postId")
             if parent.number > 0 && parent != pid { parentID = parent; subID = pid }
@@ -623,12 +685,12 @@ struct Story: Identifiable {
         video = movie.text("videoUrl","video_url")
         cover = movie.text("thumbnailUrl","thumbnail_url").or(n.text("tShareImg"))
         replies = n.text("replyNum","reply_num","post_num","count").number
-        likes = n.text("agreeNum","agree_num","like_num").number
+        likes = max(0,n.text("agreeNum","agree_num","like_num").or(n["agree"].text("agreeNum","agree_num")).number)
         views = n.text("viewNum","view_num").number
         time = n.text("createTime","create_time","time","last_time","modified_time","lastTimeInt").number
         pinned = n["isTop"].yes || n["is_top"].yes
         good = n["isGood"].yes || n["is_good"].yes
-        liked = n["agree"]["hasAgree"].yes && n["agree"]["agreeType"].int != 1
+        liked = n["agree"]["hasAgree"].present ? n["agree"]["hasAgree"].yes : n["user_agree"].yes
         collected = n["collectStatus"].yes
         mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
@@ -662,8 +724,14 @@ struct Story: Identifiable {
     }
     static func userPosts(_ row:Node,replies:Bool) -> [Story] {
         guard !row["is_post_deleted"].yes else { return [] }
-        let base = Story(row,reply:replies)
-        guard replies else { return [base] }
+        var base = Story(row,reply:replies)
+        guard replies else {
+            if row["post_id"].int > 0 && base.firstPostID.number <= 0 {
+                base.firstPostID = row["post_id"].value
+                base.pid = base.firstPostID
+            }
+            return [base]
+        }
         let posts = row["content"].list.compactMap { item -> Story? in
             guard item["post_id"].int > 0 else { return nil }
             var post = base

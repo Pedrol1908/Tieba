@@ -94,12 +94,13 @@ enum Local {
     @Published var wallpaper = UIImage(contentsOfFile:ThemeOptions.file.path)
     @Published var prefs = Local.read("preferences",Preferences()) {
         didSet {
-            if prefs.safe && !oldValue.safe { writeSession = UUID() }
+            if prefs.safe && !oldValue.safe { writeSession = UUID(); threadLikes = ThreadLikes() }
             Local.save("preferences",prefs)
         }
     }
     @Published var visits = Local.read("visits",[Visit]()) { didSet { Local.save("visits",visits) } }
     @Published var recent = Local.read("recent",[String]()) { didSet { Local.save("recent",recent) } }
+    @Published var forumOrders = Local.read("forumOrders",ForumOrders()) { didSet { Local.save("forumOrders",forumOrders) } }
     @Published var searches = Local.read("searches",[String]()) { didSet { Local.save("searches",searches) } }
     @Published var drafts = Local.read("drafts",[Draft]()) { didSet { Local.save("drafts",drafts) } }
     @Published var savedBars = Local.read("pinnedBars",[String]()) { didSet { Local.save("pinnedBars",savedBars) } }
@@ -114,6 +115,7 @@ enum Local {
     @Published var alert = ""
     @Published var revision = 0
     @Published var followedRevision = 0
+    @Published var threadLikes = ThreadLikes()
     @Published var signRevision = 0
     var forumRevision:String { "\(selected)/\(followedRevision)/\(signRevision)" }
     @Published var inbox = InboxCounts()
@@ -176,6 +178,7 @@ enum Local {
     deinit { network.cancel() }
     func switchTo(_ id:String) {
         writeSession = UUID()
+        threadLikes = ThreadLikes()
         if selected != id {
             published = nil
             draft = nil
@@ -315,6 +318,22 @@ enum Local {
         guard prefs.history && !prefs.privateHistory else { return }
         let item = Visit(tid:story.tid,title:story.title,bar:story.bar,pid:pid,authorOnly:authorOnly,floor:floor)
         visits = [item] + visits.filter { $0.id != item.id }.prefix(499)
+    }
+    func reactToThread(_ story:Story) {
+        guard canWrite,let undo = threadLikes.begin(story) else { return }
+        let session = writeSession,owner = selected,api = client
+        Task {
+            guard session == writeSession,owner == selected,canWrite else { return }
+            do {
+                try await api.agree(story,undo:undo)
+                guard session == writeSession,owner == selected else { return }
+                threadLikes.finish(story,confirmed:true)
+            } catch {
+                guard session == writeSession,owner == selected else { return }
+                threadLikes.finish(story,confirmed:false)
+                alert = error.localizedDescription + "\n请先刷新，核对点赞状态后再操作。"
+            }
+        }
     }
     func remember(_ name:String) {
         guard prefs.history && !prefs.privateHistory && !name.isEmpty else { return }
@@ -495,6 +514,8 @@ struct RootView: View {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "forum-fixture" {
                 ForumControlsPreview()
+            } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "like-fixture" {
+                ThreadLikePreview()
             } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "collapsed-gallery" {
                 let urls = Emote.catalog.compactMap { $0.sources.first?.absoluteString }
                 PhotoGrid(links:Array(urls.prefix(2)),collapsed:true)

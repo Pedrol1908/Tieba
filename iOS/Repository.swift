@@ -28,11 +28,64 @@ enum SearchResults {
     }
 }
 
+struct ForumOrders:Codable,Equatable {
+    private var values:[String:Int] = [:]
+    subscript(_ name:String) -> Int? {
+        get { values[name.clean].flatMap { (0...1).contains($0) ? $0 : nil } }
+        set {
+            guard !name.clean.isEmpty else { return }
+            values[name.clean] = newValue.flatMap { (0...1).contains($0) ? $0 : nil }
+        }
+    }
+    func order(for name:String,default fallback:Int) -> Int {
+        self[name] ?? ([-1,0,1].contains(fallback) ? fallback : 0)
+    }
+}
+
+struct ForumTab:Identifiable,Hashable {
+    struct Sort:Identifiable,Hashable {
+        let id:Int
+        let title:String
+    }
+    let id:Int
+    let title:String
+    let isDefault:Bool
+    let sorts:[Sort]
+    var initialSort:Int { sorts.first?.id ?? -1 }
+    init?(_ row:Node) {
+        guard row["isGeneralTab"].yes,row["tabType"].int == 15 else { return nil }
+        id = row["tabId"].int
+        title = row["tabName"].value.clean
+        guard id > 0,!title.isEmpty else { return nil }
+        isDefault = row["isDefault"].yes
+        sorts = row["sort_menu"].list.compactMap { item -> Sort? in
+            let label = item["text"].value.clean
+            // An omitted proto3 integer has the default value zero.
+            guard !label.isEmpty else { return nil }
+            return Sort(id:item["source_id"].int,title:label)
+        }.unique()
+    }
+    func parameters(forumID:String,sort:Int,cursor:Cursor) -> Object {
+        ["forum_id":forumID,"tab_id":id,"tab_name":title,"tab_type":15,"is_general_tab":1,
+         "pn":cursor.page,"rn":30,"last_thread_id":cursor.last.or("0"),"sort_type":sort,
+         "is_default_navtab":isDefault ? 1 : 0,"scr_w":1179,"scr_h":2556,"scr_dip":3,"is_newfrs":1]
+    }
+}
+
 enum Feed: Hashable {
     case recommended, hot(String), following
-    case forum(String, Int, Int), tab(String, String, String, Int, Int, Int)
+    case forum(String, Int, Int), tab(String, String, ForumTab, Int)
     case topic(HotTopic), search(String, String, Int, Bool)
     case posts(String, Bool), bookmarks, messages(Int)
+    var allowsThreadLikes:Bool {
+        switch self {
+        case .recommended,.hot,.following,.forum,.tab,.topic,.posts(_,false): return true
+        case .search,.posts(_,true),.bookmarks,.messages: return false
+        }
+    }
+    var hasIndependentCursor:Bool {
+        switch self { case .tab,.messages(2): true; default: false }
+    }
 }
 
 struct ContactPage {
@@ -87,6 +140,7 @@ struct Batch {
     var forumTBS = ""
     var categories = [String:Int]()
     var tabs = [Node]()
+    var forumTabs = [ForumTab]()
     var topics = [HotTopic]()
     var note = ""
     var recent: [String] = []
@@ -204,8 +258,9 @@ extension Client {
         case let .forum(name,sort,cid):
             if !c.pending.isEmpty {
                 let ids = Array(c.pending.prefix(30))
-                let body: Object = ["forum_id":c.forumID,"forum_name":name,"pn":max(1,pn-1),"q_type":2,
+                var body: Object = ["forum_id":c.forumID,"forum_name":name,"pn":max(1,pn-1),"q_type":2,
                                     "thread_ids":ids.joined(separator:","),"sort_type":sort]
+                if let owner = account?.id,owner.number > 0 { body["user_id"] = owner }
                 let data = try await rpc("ThreadList",body)
                 next.page = pn
                 next.pending = Array(c.pending.dropFirst(ids.count))
@@ -223,18 +278,18 @@ extension Client {
                 for k in data["forum"]["good_classify"].list {
                     result.categories[k.text("class_name","name").or("全部")] = k.text("class_id","id").number
                 }
-                result.tabs = data["nav_tab_info"]["tab"].list
+                result.forumTabs = data["nav_tab_info"]["tab"].list.compactMap(ForumTab.init).unique()
                 next.forumID = forum.id
                 next.pending = data["thread_id_list"].list.map(\.value).filter { $0.number > 0 }
                 next.hasMore = data["page"]["has_more"].yes
             }
-        case let .tab(name,fid,title,id,type,sort):
-            let fields: Object = ["forum_id":fid,"tab_id":id,"tab_name":title,"tab_type":type,"is_general_tab":1,
-                                  "pn":pn,"rn":30,"last_thread_id":c.last.number,"sort_type":sort,"is_newfrs":1]
+        case let .tab(name,fid,tab,sort):
+            let fields = tab.parameters(forumID:fid,sort:sort,cursor:c)
             let data = try await rpc("GeneralTabList",fields)
             result.stories = Story.from(data,forum:name)
-            next.hasMore = data["has_more"].yes
-            next.last = result.stories.last?.tid ?? ""
+            // Pagination uses the last server item, including a filtered advertisement.
+            next.last = data["general_list"].list.last?.text("id","threadId","thread_id") ?? ""
+            next.hasMore = data["has_more"].yes && next.last.number > 0 && next.last != c.last && next.seen.insert(next.last).inserted
         case let .topic(topic):
             let data = try await web("/mo/q/newtopic/topicDetail",["topic_id":topic.id,"topic_name":topic.name,"is_new":"1",
                 "is_share":"1","pn":String(pn),"rn":"10","offset":String((pn-1)*10),"last_id":c.last])
@@ -302,7 +357,7 @@ extension Client {
             }
         }
         result.stories = result.stories.filter { $0.tid.number > 0 }.unique()
-        if result.stories.isEmpty && next.pending.isEmpty && feed != .messages(2) { next.hasMore = false }
+        if result.stories.isEmpty && next.pending.isEmpty && !feed.hasIndependentCursor { next.hasMore = false }
         result.next = next
         return result
     }
@@ -345,6 +400,7 @@ extension Client {
            first.id.number > 0 {
             if story.author.id.isEmpty { story.author = first.author }
             story.pid = first.id
+            story.firstPostID = first.id
             if step == .open || step == .bookmark { posts.insert(first,at:0) }
         }
         let meta = data["page"]

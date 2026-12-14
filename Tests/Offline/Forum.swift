@@ -1,6 +1,75 @@
 import Foundation
 
 extension OfflineRequests {
+    static func testForumTabs(client:Client,guest:Client) async throws {
+        let server = FixtureServer.shared
+        let wire = try Wire.bundled.get()
+        let frs = wire.schema.routes["FrsPage"]!,general = wire.schema.routes["GeneralTabList"]!
+        let sorts:[Object] = [["text":"热度","source_id":4],["text":"最新"],["text":"重复","source_id":4]]
+        let tab:Object = ["tabId":7,"tabType":15,"tabName":"讨论","isGeneralTab":1,"isDefault":1,"sort_menu":sorts]
+        let ignored:Object = ["tabId":71,"tabType":16,"tabName":"不支持","isGeneralTab":1]
+        let page:Object = ["forum":["id":17,"name":"示例"] as Object,"nav_tab_info":["tab":[tab,tab,ignored]]]
+        let first:Object = ["id":"9007199254740992","threadId":10,"firstPostId":21,"authorId":41,"agree":["agreeNum":12]]
+        let hidden:Object = ["id":"9007199254740993","threadId":11,"ala_info":Object()]
+        let body:Object = ["general_list":[first,hidden],"has_more":1,"user_list":[["id":41,"nameShow":"示例"] as Object]]
+        let rows = try wire.encode(general.response,["data":body])
+        func unpack(_ request:URLRequest,_ message:String) -> Node {
+            let data = request.httpBody!
+            let start = data.range(of:Data("filename=\"file\"\r\n\r\n".utf8))!.upperBound
+            let end = data.range(of:Data("\r\n--\(Client.boundary)--\r\n".utf8),options:.backwards)!.lowerBound
+            return try! wire.decode(message,data.subdata(in:start..<end))["data"]
+        }
+        func verify(_ request:URLRequest,_ pn:Int,_ sort:Int,_ last:String) {
+            let fields = unpack(request,general.request)
+            precondition(fields["forum_id"].int == 17 && fields["tab_id"].int == 7 && fields["tab_name"].value == "讨论")
+            precondition(fields["is_general_tab"].yes && fields["is_default_navtab"].yes && fields["tab_type"].int == 15)
+            precondition(fields["pn"].int == pn && fields["sort_type"].int == sort && fields["last_thread_id"].value == last)
+        }
+        let path = "/c/f/frs/generalTabList"
+        let filtered:Object = ["general_list":[hidden],"has_more":1]
+        await server.prepare([
+            Step("/c/f/frs/page",try wire.encode(frs.response,["data":page])),
+            Step(path,rows) { verify($0,1,4,"0") },Step(path,rows) { verify($0,2,4,"9007199254740993") },
+            Step(path,try wire.encode(general.response,["data":filtered])) { verify($0,1,0,"0") }
+        ])
+        let tabs = try await guest.load(.forum("示例",1,-1),cursor:Cursor()).forumTabs
+        precondition(tabs.count == 1 && tabs[0].sorts.map(\.id) == [4,0] && tabs[0].initialSort == 4)
+        let feed = Feed.tab("示例","17",tabs[0],tabs[0].initialSort)
+        let loaded = try await guest.load(feed,cursor:Cursor())
+        precondition(loaded.stories.count == 1 && loaded.stories[0].author.id == "41" && loaded.stories[0].likes == 12)
+        precondition(loaded.next.hasMore && loaded.next.last == "9007199254740993")
+        let repeated = try await guest.load(feed,cursor:loaded.next)
+        precondition(!repeated.next.hasMore)
+        let screened = try await guest.load(.tab("示例","17",tabs[0],0),cursor:Cursor())
+        precondition(screened.stories.isEmpty && screened.next.hasMore && screened.next.last == loaded.next.last)
+        let list = wire.schema.routes["ThreadList"]!
+        let more = try wire.encode(list.response,["data":["thread_list":[first]]])
+        let next = Cursor(page:2,forumID:"17",pending:["10","11"])
+        await server.prepare([
+            Step("/c/f/frs/threadlist",more) {
+                let fields = unpack($0,list.request)
+                precondition(fields["user_id"].value == "41" && fields["pn"].int == 1 && fields["thread_ids"].value == "10,11")
+            },
+            Step("/c/f/frs/threadlist",more) { precondition(!unpack($0,list.request)["user_id"].present) }
+        ])
+        let second = try await client.load(.forum("示例",1,-1),cursor:next)
+        precondition(second.next.page == 2 && second.next.pending.isEmpty && second.stories.first?.isThreadTarget == true)
+        _ = try await guest.load(.forum("示例",1,-1),cursor:next)
+        let story = loaded.stories[0]
+        let agree = "/c/c/agree/opAgree",ok = json(["error_code":0])
+        func check(_ request:URLRequest,_ flag:String) {
+            let pairs = String(decoding:request.httpBody!,as:UTF8.self).split(separator:"&").map(String.init)
+            precondition(["thread_id=10","post_id=21","obj_type=3","op_type="+flag,"agree_type=2"].allSatisfy { pairs.contains($0) })
+        }
+        await server.prepare([Step(agree,ok) { check($0,"0") }, Step(agree,ok) { check($0,"1") },
+                              Step(agree,json(["error_code":0,"anti":["need_vcode":1]])),Step(agree,Data(),status:0)])
+        try await client.agree(story,undo:false)
+        try await client.agree(story,undo:true)
+        await rejected("验证") { try await client.agree(story,undo:false) }
+        await rejected { try await client.agree(story,undo:false) }
+        print("PASS: server tab order, default flags, filtered cursor, repeated pages, reaction targets and no replay")
+    }
+
     static func testForum(client:Client,locked:Client,guest:Client) async throws {
         let wire = try Wire.bundled.get()
         let response = wire.schema.routes["FrsPage"]!.response

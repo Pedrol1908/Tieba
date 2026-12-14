@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the arm64 device executable and the exact embedded protocol table without Xcode."""
 from pathlib import Path
-import hashlib, plistlib, re, struct, sys, zipfile
+import hashlib, json, plistlib, re, struct, sys, zipfile
 
 root = Path(__file__).resolve().parents[1]
 ipa = Path(sys.argv[1]) if len(sys.argv)>1 else root/'build/Tieba-unsigned.ipa'
@@ -36,9 +36,18 @@ with zipfile.ZipFile(ipa) as z:
         assert z.read(prefix+f).replace(b'\r\n',b'\n') == (root/('iOS/'+f if f.endswith('json') else f)).read_bytes().replace(b'\r\n',b'\n')
     assert z.read(prefix+'Assets.car')
     plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))
+    metadata = prefix+'Metadata.appintents/'
+    actions = json.loads(z.read(metadata+'extract.actionsdata'))['actions']
+    phrases = z.read(metadata+'root.ssu.yaml').decode('utf-8')
+    for key, parameter in [('OpenTiebaForum','forum'),('OpenTiebaSection','destination')]:
+        intent = actions[key]
+        assert key in phrases and intent['isDiscoverable'], key
+        assert any(p['name']==parameter and not p['isOptional'] for p in intent['parameters']), key
+    print('Verified forum and section App Intents with required parameters')
     data = z.read(prefix+'Tieba')
     for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests',b'wallpaper.fixture',b'collapsed-gallery',
-                  b'forum-fixture',b'ForumControlsPreview','载入裁切样图'.encode(),'本地图片预览'.encode()]:
+                  b'forum-fixture',b'ForumControlsPreview',b'like-fixture',b'ThreadLikePreview',b'like.fixture.reload',
+                  '载入裁切样图'.encode(),'本地图片预览'.encode()]:
         assert forbidden not in data, 'debug/test component in release binary'
     magic,arch,subtype,kind,ncmds = struct.unpack_from('<5I',data)
     assert magic==0xfeedfacf and arch==0x0100000c and kind==2

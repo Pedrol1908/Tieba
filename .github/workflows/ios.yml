@@ -75,9 +75,17 @@ jobs:
         id: iphone
         timeout-minutes: 22
         run: bash Tools/simulator.sh launch
-      - name: Test navigation, share preview, editor, wallpaper and settings with real UI controls
+      - name: Test navigation, forum actions, likes, share preview, editor, wallpaper and settings
+        id: interactions
         timeout-minutes: 25
         run: bash Tools/simulator.sh interactions
+      - name: Save failed interaction summary before tablet checks
+        if: "!cancelled() && steps.interactions.outcome == 'failure'"
+        uses: actions/upload-artifact@v6
+        with:
+          name: Tieba-UI-failure
+          path: build/interactions.json
+          if-no-files-found: warn
       - name: Check iPad home, thread, crop and link preview
         if: "!cancelled() && steps.iphone.outcome == 'success'"
         timeout-minutes: 23
