@@ -30,12 +30,25 @@ with zipfile.ZipFile(ipa) as z:
     assert info['CFBundleShortVersionString']==version
     assert {'tieba-lite','tblite'} <= set(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'])
     assert 'io.github.pedrol1908.tieba.refresh' in info['BGTaskSchedulerPermittedIdentifiers']
+    assert 'fetch' in info['UIBackgroundModes']
+    assert info['NSPhotoLibraryAddUsageDescription'].strip()
+    assert not info.get('NSAppTransportSecurity',{}).get('NSAllowsArbitraryLoads',False)
     assert info['DTPlatformName']=='iphoneos' and info['MinimumOSVersion']=='27.0'
     assert int(info['DTSDKName'].removeprefix('iphoneos').split('.')[0])>=27
     for f in ['Schema.json','Emotes.json','LICENSE']:
         assert z.read(prefix+f).replace(b'\r\n',b'\n') == (root/('iOS/'+f if f.endswith('json') else f)).read_bytes().replace(b'\r\n',b'\n')
     assert z.read(prefix+'Assets.car')
-    plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))
+    privacy = plistlib.loads(z.read(prefix+'PrivacyInfo.xcprivacy'))
+    assert privacy == plistlib.loads((root/'iOS/PrivacyInfo.xcprivacy').read_bytes()), 'privacy manifest differs'
+    assert privacy['NSPrivacyTracking'] is False
+    reasons = {entry['NSPrivacyAccessedAPIType']:entry['NSPrivacyAccessedAPITypeReasons']
+               for entry in privacy['NSPrivacyAccessedAPITypes']}
+    assert reasons == {
+        'NSPrivacyAccessedAPICategoryUserDefaults':['CA92.1'],
+        'NSPrivacyAccessedAPICategorySystemBootTime':['35F9.1'],
+        'NSPrivacyAccessedAPICategoryFileTimestamp':['C617.1'],
+    } and len(privacy['NSPrivacyAccessedAPITypes']) == len(reasons)
+    print('Verified packaged privacy manifest, photo access purpose, background fetch and network defaults')
     metadata = prefix+'Metadata.appintents/'
     actions = json.loads(z.read(metadata+'extract.actionsdata'))['actions']
     phrases = z.read(metadata+'root.ssu.yaml').decode('utf-8')

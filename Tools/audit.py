@@ -53,6 +53,64 @@ assert set(routes) == used | retained and not used & retained, set(routes)^used
 read_rpcs = set(re.findall(r'"(\w+)"',re.search(r'let readRPCs: Set<String> = \[(.*?)\]',swift,re.S)[1]))
 assert set(routes)-read_rpcs == {'AddPost','AddPollPost'} and read_rpcs <= set(routes)
 print('Swift RPC call sites:',len(direct),'named,',len(dynamic),'via forum details,',len(retained),'definitions only')
+
+# Preferences can be read through a Kotlin property or directly through a
+# string key. Keep both inventories separate from the page count.
+preferences = (base/'utils/AppPreferencesUtils.kt').read_text(encoding='utf8')
+declarations = re.findall(r'(?ms)^    var (\w+) by DataStoreDelegates\.\w+\((.*?)\)', preferences)
+keys = {}
+icon_source = (base/'utils/AppIconUtil.kt').read_text(encoding='utf8')
+for prop, args in declarations:
+    literal = re.search(r'\bkey\s*=\s*"([^"]+)"',args)
+    if 'AppIconUtil.PREF_KEY_APP_ICON' in args:
+        key = re.search(r'PREF_KEY_APP_ICON\s*=\s*"([^"]+)"',icon_source)[1]
+    else:
+        key = literal[1] if literal else prop
+    assert key not in keys, (key, prop)
+    keys[key] = prop
+assert len(keys) == len(re.findall(r'(?m)^    var \w+ by DataStoreDelegates\.', preferences))
+setting_keys = set()
+for page in (base/'ui/page/settings').rglob('*.kt'):
+    source = re.sub(r'(?m)^\s*//.*$', '', page.read_text(encoding='utf8'))
+    setting_keys.update(re.findall(r'\bkey\s*=\s*(?:\w+PreferencesKey\(\s*)?"(\w+)"',source))
+assert setting_keys - keys.keys() == {'switch_account'}, setting_keys - keys.keys()
+assert 'func switchTo(' in (ios/'App.swift').read_text(encoding='utf8')
+preference_report = (root/'PREFERENCES.md').read_text(encoding='utf8')
+inventory = []
+classifications = Counter()
+unresolved = set()
+for row in preference_report.splitlines():
+    if not row.startswith('| `'):
+        continue
+    prop, status, location, detail = (field.strip() for field in row.split('|')[1:5])
+    inventory.append(prop.strip('`'))
+    assert status in ('对应','系统','待核') and detail, row
+    classifications[status] += 1
+    if status == '待核':
+        assert location == '—', row
+        unresolved.add(inventory[-1])
+        continue
+    name, symbol = re.fullmatch(r'\[(\w+\.swift)\]\(iOS/\1\) · `(\w+)`',location).groups()
+    assert re.search(r'\b'+re.escape(symbol)+r'\b',(ios/name).read_text(encoding='utf8')), row
+assert Counter(inventory) == Counter(keys.values()), (set(keys.values())-set(inventory),set(inventory)-set(keys.values()))
+for status, n in classifications.items():
+    assert f'**{status}** {n} 项' in preference_report, status
+# Search for legacy properties, including direct key and helper usage outside
+# their declarations. Flag new callers for review instead of treating every
+# preference declaration as a working settings page.
+legacy_names = unresolved | {key for key, prop in keys.items() if prop in unresolved}
+legacy_names.add('getIntermixedColorBackground')
+legacy_pattern = re.compile(r'\b(?:'+'|'.join(map(re.escape, sorted(legacy_names)))+r')\b')
+mentions = Counter()
+for path in android.rglob('*'):
+    if path.suffix not in {'.kt','.java','.xml'} or path == base/'utils/AppPreferencesUtils.kt':
+        continue
+    source = re.sub(r'(?m)^[ \t]*//.*$', '', path.read_text(encoding='utf8'))
+    for name in legacy_pattern.findall(source):
+        mentions[path.relative_to(base).as_posix() if base in path.parents else str(path),name] += 1
+assert mentions == {('utils/utils.kt','getIntermixedColorBackground'):1,
+                    ('utils/utils.kt','listItemsBackgroundIntermixed'):1}, mentions
+print('Preferences:',len(inventory),'delegates,',len(setting_keys),'literal settings keys,',dict(classifications))
 # Compare path literals alone, not query strings, dynamic URLs, parameters or server responses.
 requests=set()
 for source in (base/'api/retrofit/interfaces').glob('*.kt'):
