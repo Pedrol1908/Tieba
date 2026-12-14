@@ -1,26 +1,38 @@
 # 贴吧 Lite iOS 移植核对
 
-核对基线为 [Android 1.9.1 · ca931df](https://github.com/Aur5411/TiebaApp/tree/ca931dfe092e064e894bbf51152e86cb7a8dcf6b)，本版为 [SwiftUI 预览版 29 · a840094](https://github.com/Pedrol1908/Tieba/tree/a840094379d0874ef7905d3c7f8f78c39a6521c3)。Android 的 app 目录、许可证和 README.android.md 与上游对应文件相同。iOS 使用 SwiftUI、Foundation、AVKit、PhotosUI、Charts 和 App Intents。
+核对基线为 [Android 1.9.1 · ca931df](https://github.com/Aur5411/TiebaApp/tree/ca931dfe092e064e894bbf51152e86cb7a8dcf6b)，本版为 [SwiftUI 预览版 34 · 4ca41ac](https://github.com/Pedrol1908/Tieba/tree/4ca41acdc600f3368ea770aeaee9c85596a2fee6)。Android 的 app 目录、许可证和 README.android.md 与上游对应文件相同。iOS 使用 SwiftUI、Foundation、AVKit、PhotosUI、Charts 和 App Intents。
 
 ## 下载与验证
 
-[下载未签名 IPA](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-29/Tieba-unsigned.ipa) · [SHA256SUMS](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-29/SHA256SUMS) · [构建、联网及模拟器记录](https://github.com/Pedrol1908/Tieba/actions/runs/49098445401)
+[下载未签名 IPA](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-34/Tieba-unsigned.ipa) · [SHA256SUMS](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-34/SHA256SUMS) · [设备构建及联网记录](https://github.com/Pedrol1908/Tieba/actions/runs/49210076268) · [模拟器记录](https://github.com/Pedrol1908/Tieba/actions/runs/49206689582)
 
 - iPhone / iPad，iOS 27.0 起，Xcode 27.1、iOS SDK 27.1、arm64。IPA 不带个人证书、描述文件或登录状态。安装前需要自己的有效签名。
-- 文件大小 2,537,214 字节。SHA-256 为 `8980948e37f50ae9104362815aaa35806cd91a38078dccef4216564f7e4022de`。
-- 2026 年 12 月 14 日已从[公开发布页](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-29)重新下载 IPA、SHA256SUMS、CHECKLIST.md 和 CHECKLIST.html，四个文件的 SHA-256 均与交付件一致。签名前可用 SHA256SUMS 校验原始 IPA。重签会改变文件摘要。
+- 文件大小 2,661,667 字节。SHA-256 为 `5e3277df67220e2f712a8b3afce8654814af741babf8b31c616c8289f5e6bf9c`。
+- 2026 年 12 月 14 日已从[公开发布页](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-34)重新下载 IPA、SHA256SUMS、CHECKLIST.md 和 CHECKLIST.html，四个文件的 SHA-256 均与交付件一致。签名前可用 SHA256SUMS 校验原始 IPA。重签会改变文件摘要。
 - Tools/verify_ipa.py 检查压缩包、可执行权限、Mach-O 架构与平台、最低版本、SDK、标识、协议和表情资源、许可证、深链配置以及 iPhone 和 iPad 的主图标与备用图标声明。
 - 326 个 proto 源文件生成 360 个消息定义和 25 个接口。Swift 测试包含消息往返、损坏数据、64 位游标、权限检查、旧版数据兼容和请求参数。协议表收录也包括上游遗留接口，不能由此推断每个接口都在使用。
-- 2026 年 12 月 13 日，第 29 版构建日志中 34 项联网检查均符合预期。首页推荐 10 条、热榜 30 项、搜索建议 10 项。吧首页 12 帖及 58 个后续 ID，追加 30 帖。原帖首批 16 个楼层、楼中楼 30 条。按 ID 二次查询找到了同一条回复。
-- 第 28 版构建机的版本查询收到 HTTP 403，其余 32 项联网检查通过。本机另一次匿名请求明确遇到限流，无法确认此前构建机的 403 也是同一原因。第 29 版构建时，GitHub 接口返回 HTTP 200，单独读取发布订阅也找到了当时最新的公开预览版 27 并确认有 IPA。
+- 2026 年 12 月 14 日，第 34 版构建日志中 37 项联网检查均符合预期。首页推荐 12 条、热榜 30 项、搜索建议 10 项。按发布时间返回 12 帖，服务端通用栏目首批 30 帖。吧首页 12 帖及 58 个后续 ID，追加 30 帖。原帖首批 16 个楼层、楼中楼 30 条。按 ID 二次查询找到了同一条回复。
+- 第 33 版构建机访问 GitHub 公开接口时收到 HTTP 403，应用回退到发布订阅。第 34 版收到 HTTP 200，另行核对公开发布订阅。两种路径均确认当时最新的第 29 版和 IPA 下载入口。
 - 正序和倒序第二、三页各新增 16 条回复。向前加载与前页匹配 15 条。按楼号重新定位时，从估算的第 74 页找到了第 70 页的目标，楼号和回复编号都吻合。到达页尾后检查新增回复，空结果按无更新处理。
-- 离线测试以独立的编译条件替换请求入口，共处理 88 个模拟响应。覆盖关注贴吧与取消关注、GitHub 限流、分块上传时撤销写入权限、回帖经验、签到范围、错误账号、关注列表分页、互关、粉丝总数、异常回执、超时和停止。还覆盖登录、只读拦截、收藏、投票和验证码。写请求超时不自动重发。测试不会向社区提交操作。
+- 离线测试以独立的编译条件替换请求入口，共处理 115 个模拟响应。覆盖关注贴吧与取消关注、GitHub 限流、分块上传时撤销写入权限、回帖经验、签到范围、错误账号、关注列表分页、互关、粉丝总数、异常回执、超时和停止。还覆盖登录、只读拦截、收藏、投票和验证码。写请求超时不自动重发。测试不会向社区提交操作。
 - 实测整帖 14 个图片位置，共有 12 个不同文件。所有位置均保留，选中的图片与楼层相符。重复图片跨页、跨楼层和同层多次出现的情况另有离线测试。9 张有默认名称且需要联网加载的表情均返回 PNG。
 - 同批检查还包含用户资料、吧资料、吧规、吧务、等级、成员、热帖、全站搜帖、话题详情、吧内搜索、搜吧、搜人、匿名配置同步和 GitHub 版本检查。返回数量仅代表这次请求。网络探测日志分别标记空结果和网络不可用，需查看各项记录。
-- 使用 iOS 27.2 模拟器进行启动、进程和截图检查。iPhone 17 复核 14 个画面，包括首页、吧页、帖子、楼中楼、查人、设置、颜色与背景、裁切背景图、图标、主题色阶、回复表情、吧内搜索、图集和分享预览。iPad Air 11 英寸（M4）复核首页、帖子、分享预览和裁切背景图。模拟器使用 Debug 版，设备 IPA 为独立编译的 Release 版，打包检查会排除调试预览标记和离线测试入口。
-- iPhone 的 8 条 XCUITest 均通过，失败和跳过各 0 条。用例覆盖从进吧打开帖子再返回、查人栏目状态、切换夜间配色后重启、分享预览进吧并返回、设置子页面返回、编辑器操作、背景图裁切和收起后的图集入口。编辑器用随包表情图测试原图开关、重新编码提示、移除图片、插入默认表情和游客禁发。裁切使用模拟器生成的样图，覆盖缩放、拖动、还原、使用、取消、重启恢复和移除。图集用两条表情图片链接验证打开、计数和返回。以上测试没有访问真实相册或上传文件。
-- 设备版构建日志有 Xcode 查询未启动的 watchOS 27.0 模拟器架构时的警告。IPA 检查确认为 iPhoneOS 27.1 SDK、最低系统 27.0、arm64，未包含手表应用。
+- [第 33 版模拟器测试](https://github.com/Pedrol1908/Tieba/actions/runs/49206689582)使用 iOS 27.2 进行启动、进程和截图检查。第 34 版仅更新了应用隐私声明、设置核对表和构建检查工具。已用 Git 核对两个版本的全部 Swift 文件、测试源码和 Xcode 项目完全相同，未重复运行模拟器。iPhone 17 复核 14 个画面，包括首页、吧页、帖子、楼中楼、查人、设置、颜色与背景、裁切背景图、图标、主题色阶、回复表情、吧内搜索、图集和分享预览。iPad Air 11 英寸（M4）复核首页、帖子、分享预览和裁切背景图。模拟器使用 Debug 版，设备 IPA 为独立编译的 Release 版，打包检查会排除调试预览标记和离线测试入口。
+- iPhone 的 12 条 XCUITest 均通过，失败和跳过各 0 条。用例覆盖从进吧打开帖子再返回、查人栏目状态、切换夜间配色后重启、分享预览进吧并返回、设置子页面返回、编辑器操作、背景图裁切和收起后的图集入口。编辑器用随包表情图测试原图开关、重新编码提示、移除图片、插入默认表情和游客禁发。裁切使用模拟器生成的样图，覆盖缩放、拖动、还原、使用、取消、重启恢复和移除。图集用两条表情图片链接验证打开、计数和返回。另有四条用例，分别验证取消关注的保留与确认选项、列表点赞和失败后刷新、关注动态过滤后继续翻页，以及签到黑名单的添加、跨启动保留和移除。前三条使用模拟器测试数据，最后一条使用本地输入。以上测试没有访问真实相册或上传文件。
+- 第 34 版设备构建日志中，Xcode 查询未启动的 Apple TV 模拟器架构时出现警告。包内可执行文件已核对为 iPhoneOS 27.1 SDK、最低系统 27.0、arm64。
 - 未使用真实账号发帖、上传头像、签到、投票或执行管理操作。未用实体 iPhone 安装、验证后台唤醒或长时间运行。下表记录实现与差异，页面清单核对无法替代交互测试。
+
+## 第 30 至 34 版核对要点
+
+- 对照 ForumViewModel.kt 和 FrsPage，读取单吧签到时使用 sign_in_info.user_info 中的当前用户、签到状态、连续天数和排名。第 29 版可能把已签到显示为未签到。当前版本检测到不一致的账号会中止，写入结果无法确认时需刷新。
+- [第 30 版](https://github.com/Pedrol1908/Tieba/actions/runs/49195439953)的 iOS 27.2 取消关注菜单未显示明确的保留按钮，点按用例失败。改用双按钮提醒后，[第 31 版](https://github.com/Pedrol1908/Tieba/actions/runs/49200408276)的 10 条点按用例全部通过。
+- 吧页支持服务端的通用栏目、栏目排序和按吧记忆排序。只在成功获取吧资料后写入访问记录。帖子列表和详情用主题、首楼编号同步点赞。处理中的请求不会重复提交，超时后先刷新。
+- 新增「打开指定贴吧」快捷指令。打包脚本检查两种快捷指令和必填参数的元数据。添加主屏幕快捷方式、重签后的系统识别和冷启动仍待真机验证。
+- [第 32 版](https://github.com/Pedrol1908/Tieba/actions/runs/49204997027)按 UserLike.proto、ConcernPage.kt 和 ConcernViewModel.kt 展开 threadInfo 中 recommendType 为 1 的 threadList。热帖的同名字段仍直接读取。首屏与下一页使用不同的加载类型，重复或空游标会停止翻页。各账号的刷新时间分别保存，无痕或关闭历史时暂停持久化。清空浏览记录也会清理刷新时间。
+- 按 AboutPage.kt 的规则，连续 7 次点击版本号且每次相隔小于 500 毫秒才切换实验选项。图片和视频圆角使用上游默认值 8，可在设置中调整。
+- [第 33 版](https://github.com/Pedrol1908/Tieba/actions/runs/49206689582)按 OKSignBlacklist.kt、OKSignBlacklistPage.kt 和 OKSigner.kt 补上按吧名排除。去掉首尾空格，忽略大小写，保留名称本身的「吧」字。允许未登录时编辑本机名单。批量请求和单个请求前都会重新检查排除项。已经发送的请求无法撤回，单个吧页的手动签到不使用此名单。
+- 第 34 版按 [Apple 的用途说明](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)补齐隐私清单。版本号连点只在本机计算间隔（35F9.1），收藏表情按应用容器内的文件创建时间排序（C617.1），设置保存在本应用偏好中（CA92.1）。打包检查将包内声明与源码逐项比对，并检查照片写入用途、后台刷新和网络安全配置。
+- [设置核对表](PREFERENCES.md)记录了 69 项声明，45 项有对应实现，18 项有平台差异，6 项尚未发现上游有效入口。静态检查会核对设置属性、页面直接使用的字符串键、Swift 标识符和旧属性是否出现新的引用。未据此推断真机验收结果。
 
 ## 第 28、29 版核对要点
 
@@ -95,7 +107,7 @@
 | settings/habit/HabitSettings, settings/nav/MainNavSettings | Settings.swift, Discovery.swift | 排序、阅读偏好、双列、图片加载方式、首页栏目、启动页和底栏显示与顺序。 |
 | settings/custom/CustomSettings, settings/theme/AppTheme, MonetTest | Settings.swift, Components.swift, Appearance.swift, ThemePalette.swift, Wallpapers.swift, WallpaperEditor.swift | 明暗、强调色、顶栏、字号、推荐壁纸、手动裁切、图片取色、透明度和模糊。主题色阶页按上游的五组、每组十三档展示和复制色值。iOS 无法读取系统壁纸，使用应用主题色和 CIE L\* 色阶，颜色会与 Android Monet 不同。 |
 | settings/more/MoreSettings, webview/WebView | Settings.swift, AccountActions.swift, App.swift | 缓存清理、公开版本检查。登录用非持久 WKWebView，站内解析部分链接，帖子网页可选应用内 Safari 或系统浏览器。 |
-| settings/oksign/OKSignSettings, settings/oksign/OKSignBlacklist | ForumTools.swift, Refresh.swift, Repository.swift, Transport.swift | 排除列表、延迟、批量签到、失败停止、每日签到和小组件来源参数。单吧签到显示服务器实际返回的经验增量。 |
+| settings/oksign/OKSignSettings, settings/oksign/OKSignBlacklist | ForumTools.swift, Refresh.swift, Repository.swift, Transport.swift | 按名称或所选吧排除、延迟、批量签到、失败停止、每日签到和小组件来源参数。单吧签到显示服务器实际返回的经验增量。 |
 
 ## Protobuf 接口使用情况
 
@@ -108,7 +120,7 @@
 | GetForumDetail, ForumRuleDetail, GetBawuInfo, GetMemberInfo, GetLevelInfo | 吧资料页签。游客检查响应是否有数据，未逐个点击成员。 |
 | Profile | 用 friend_uid 查询公开资料，使用返回的用户 ID 获取后续数据。 |
 | GeneralTabList, UserPost | 服务器下发栏目、用户发言。受对应吧和用户的可见性设置限制。 |
-| UserLike, AgreeMe, GetUserInfo | 关注动态、收到的赞、账号资料补全。需要登录，赞通知用构造数据测试翻页。 |
+| UserLike, AgreeMe, GetUserInfo | 关注动态、收到的赞、账号资料补全。需要登录，关注动态和赞通知用构造数据测试翻页。 |
 | AddPost, AddPollPost | 回帖和投票。用本地数据检验请求封装与只读保护，未向真实账号提交。 |
 | ForumGuide, ForumRecommend, GetHistoryForum, GetUserByTiebaUid | 保留定义，当前没有调用。HomeViewModel 和 OKSigner 使用 allForumGuideFlow，在 MixedTiebaApiImpl 中分页调用官方 JSON 接口。HomeViewModel 用 HistoryUtil 读取本地访问记录。查人按上游 SearchUserViewModel 使用 Profile，该文件注明旧转换接口已失效。 |
 
@@ -153,9 +165,9 @@ Tools/audit.py 对这 12 条路径的 Retrofit 方法、相关包装方法和 4 
 
 ## 真机验收清单
 
-[逐项勾选的清单](CHECKLIST.md) · [下载离线填写与导出报告的页面](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-29/CHECKLIST.html)
+[逐项勾选的清单](CHECKLIST.md) · [下载离线填写与导出报告的页面](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-34/CHECKLIST.html)
 
-以下各项均待真机验证。24 项清单分为 9 项游客检查（01–08、23）、8 项账号及系统检查（09–15、24）、7 项需授权的社区操作检查（16–22）。开发测试没有代替用户勾选任何真机项目。每次测试记录构建号、机型、系统版本、步骤、预期与实测结果。记录中不要包含登录凭据、个人信息或完整网络响应。
+以下各项均待真机验证。29 项清单分为 12 项游客检查（01–08、23、26、28、29）、9 项账号及系统检查（09–15、24、27）、8 项含社区操作的检查（16–22、25）。开发测试没有代替用户勾选任何真机项目。每次测试记录构建号、机型、系统版本、步骤、预期与实测结果。记录中不要包含登录凭据、个人信息或完整网络响应。
 
 首轮可以分段进行，预留 1–2 小时，其中连续浏览至少 20 分钟。后台刷新和自动签到还需要跨日观察，iOS 可能延后或省略某次唤醒。选择跳过社区操作时，相关功能的实测状态应保留为未验证。
 
