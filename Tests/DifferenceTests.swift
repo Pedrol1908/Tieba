@@ -65,7 +65,9 @@ func testDifferences() throws {
                  Segment(Node(["type":3,"originSrc":"javascript:alert(1)"]))]
     precondition(ThreadPictures.floor(parts,preferOriginal:true).map(\.absoluteString) == ["https://img.example/a.jpg","https://img.example/b.jpg"])
     let previews = ThreadPictures.floor(parts,preferOriginal:false)
-    precondition(previews.count == 2 && previews[0].absoluteString == "https://img.example/a_s.jpg")
+    precondition(previews.count == 3)
+    precondition(previews[0].absoluteString == "https://img.example/a_s.jpg")
+    precondition(previews[1].absoluteString == "https://img.example/a.jpg")
     precondition(ThreadPictures.floor([Segment(Node(["type":1,"text":"无图"]))],preferOriginal:true).isEmpty)
     print("PASS: 本楼图片去重、优先原图、无效链接跳过")
 
