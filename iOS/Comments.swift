@@ -302,7 +302,7 @@ private struct InlinePhoto:View {
             else if failed { Label("轻触载入原图",systemImage:"photo") }
             else { ProgressView().frame(height:140).frame(maxWidth:.infinity) }
         }.brightness(scheme == .dark && store.prefs.darkenImages ? -0.14 : 0)
-        .clipShape(.rect(cornerRadius:12)).task(id:url) {
+        .clipShape(.rect(cornerRadius:store.prefs.mediaCorner)).task(id:url) {
             image = nil; failed = false
             guard let url else { return }
             do { image = try await Pictures.image(url,size:1200,animate:!reduceMotion) }

@@ -36,6 +36,8 @@ struct SettingsView:View {
                 row("颜色与背景","paintpalette",.theme).accessibilityIdentifier("settings.theme")
                 row("应用图标","app.dashed",.icons)
                 Toggle("顶栏着色",isOn:$store.prefs.tintedBar)
+                Stepper("图片与视频圆角 \(Int(store.prefs.mediaCorner)) pt",
+                    value:Binding(get:{ Int(store.prefs.mediaCorner) },set:{ store.prefs.mediaRadius = $0 }),in:0...24)
                 Toggle("帖子双列列表",isOn:$store.prefs.twoColumns)
                 Toggle("进吧多列布局",isOn:Binding(get:{ store.prefs.forumGrid ?? false },set:{ store.prefs.forumGrid = $0 }))
                 Toggle("隐藏吧简介与统计",isOn:Binding(get:{ store.prefs.hideForumIntro ?? false },set:{ store.prefs.hideForumIntro = $0 }))
@@ -134,6 +136,7 @@ struct SettingsView:View {
         .confirmationDialog("清空本机浏览、进吧、各吧排序与搜索记录？",isPresented:$clear,titleVisibility:.visible) {
             Button("清空",role:.destructive) {
                 store.searches = []; store.visits = []; store.recent = []; store.forumOrders = ForumOrders()
+                store.followingRefresh = FollowingRefresh()
             }
         }
     }
@@ -298,27 +301,49 @@ struct FiltersView:View {
 struct AboutView:View {
     @EnvironmentObject private var store:Store
     @State private var license = ""
+    @State private var versionTaps = VersionTaps()
+    @State private var experimentalNotice = ""
     var body:some View {
         List {
             Section {
                 VStack(spacing:10) {
                     Image(systemName:"bubble.left.and.text.bubble.right.fill").font(.largeTitle).foregroundStyle(.tint)
                     Text("贴吧 Lite").font(.title2.bold())
-                    Text("iOS 1.9.1 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")").font(.caption)
+                    Button {
+                        if versionTaps.register(at:ProcessInfo.processInfo.systemUptime) {
+                            let enable = store.prefs.showExperimentalFeatures != true
+                            store.prefs.showExperimentalFeatures = enable
+                            experimentalNotice = enable ? "已显示实验功能" : "已隐藏实验功能"
+                        }
+                    } label: {
+                        Text("iOS 1.9.1 · 构建 \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")")
+                            .font(.caption).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("about.version")
+                    if !experimentalNotice.isEmpty {
+                        Text(experimentalNotice).font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("非官方第三方客户端，与百度公司无关。仅供学习交流，禁止商业用途。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.padding(.vertical).frame(maxWidth:.infinity)
             }
             Section {
                 Button("检查 iOS 更新",systemImage:"arrow.triangle.2.circlepath") { Task { await store.checkUpdate(manual:true) } }
                     .disabled(store.checkingUpdate)
-                Toggle("自动检查预览版",isOn:Binding(get:{ store.prefs.checkPreviews == true },set:{ store.prefs.checkPreviews = $0 }))
+                // Keep an existing opt-in visible until it is switched off, including after an upgrade.
+                if store.prefs.showExperimentalFeatures == true || store.prefs.checkPreviews == true {
+                    Toggle("自动检查预览版",isOn:Binding(get:{ store.prefs.checkPreviews == true },set:{ store.prefs.checkPreviews = $0 }))
+                        .accessibilityIdentifier("about.previews")
+                }
                 if store.checkingUpdate { ProgressView("检查中") }
                 if let version = store.availableUpdate {
                     Link("查看 \(version.version) · 构建 \(version.build)",destination:version.page)
                 }
                 if !store.updateMessage.isEmpty { Text(store.updateMessage).font(.footnote).foregroundStyle(.secondary) }
             } header: { Text("版本更新") } footer: {
-                Text("自动检查默认关闭。开启后会在前台向 GitHub 查询本项目公开发布的 IPA，不发送贴吧账号信息，也不会自动安装。")
+                if store.prefs.showExperimentalFeatures == true || store.prefs.checkPreviews == true {
+                    Text("自动检查默认关闭。开启后会在前台向 GitHub 查询本项目公开发布的 IPA，不发送贴吧账号信息，也不会自动安装。")
+                } else {
+                    Text("手动检查只查询 GitHub 上本项目公开发布的 IPA，不会自动安装。")
+                }
             }
             Section("项目") {
                 Link("iOS 源码",destination:URL(string:"https://github.com/Pedrol1908/Tieba")!)

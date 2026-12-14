@@ -335,6 +335,7 @@ struct FeedView: View {
                     if stories.isEmpty { StatusView(message:rows.isEmpty ? "暂无内容" : "当前内容已被屏蔽规则隐藏",compact:!rows.isEmpty) }
                     if stories.isEmpty && (cursor.hasMore || !cursor.pending.isEmpty) {
                         Button("继续查找") { Task { await fetch(false) } }.padding()
+                            .accessibilityIdentifier("feed.continue")
                     } else if cursor.hasMore || !cursor.pending.isEmpty {
                         MoreButton(key:String(count)) { Task { await fetch(false) } }
                     } else if !stories.isEmpty {
@@ -428,13 +429,29 @@ struct FeedView: View {
             }
         }
     }
+    private func page(_ client:Client,_ start:Cursor) async throws -> Batch {
+        #if DEBUG && targetEnvironment(simulator)
+        if feed == .following && ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "following-fixture" {
+            let first = start.page == 1
+            let row:Object = ["threadId":first ? 171 : 172,"firstPostId":221,"title":"关注动态测试帖","forumName":"示例"]
+            let entry:Object = ["recommendType":first ? 2 : 1,"threadList":row]
+            let data:Object = ["threadInfo":[entry],"pageTag":"fixture-next","hasMore":1,"requestUnix":25]
+            return Batch.following(Node(data),cursor:start)
+        }
+        #endif
+        return try await client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
+    }
     func fetch(_ reset:Bool) async {
         guard reset || (!loading && (cursor.hasMore || !cursor.pending.isEmpty)) else { return }
         let revision = store.revision
         let forumRevision = store.forumRevision
         let id = UUID(); token = id; loading = true; problem = ""
         defer { if token == id { loading = false } }
-        let start = reset ? Cursor() : cursor
+        let remember = store.prefs.history && !store.prefs.privateHistory
+        var start = reset ? Cursor() : cursor
+        if reset && feed == .following {
+            start = store.followingRefresh.initial(owner:store.selected,remember:remember)
+        }
         do {
             let client = store.client
             if let scope,scope.owner != client.account?.id { return }
@@ -446,10 +463,14 @@ struct FeedView: View {
                 if forums.isEmpty { throw Failure("请先关注贴吧，或在屏蔽管理中关闭只推荐已关注的吧。") }
             }
             let likesVersion = store.threadLikes.version
-            let response = try await client.load(hotCode.isEmpty ? feed : .hot(hotCode),cursor:start)
+            let response = try await page(client,start)
             try Task.checkCancellation()
             guard token == id,client.account?.id == store.account?.id else { return }
             if let scope,scope.revision != store.followedRevision { return }
+            if reset,feed == .following,let owner = client.account?.id {
+                store.followingRefresh.record(response.next.stamp,owner:owner,current:store.selected,
+                    remember:remember && store.prefs.history && !store.prefs.privateHistory)
+            }
             if feed.allowsThreadLikes && likesVersion > 0 {
                 store.threadLikes.received(response.stories,startedAt:likesVersion)
             }

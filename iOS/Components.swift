@@ -229,7 +229,7 @@ struct PhotoGrid: View {
                             }
                     }.buttonStyle(.plain).accessibilityLabel("图片 \(i+1)，共 \(links.count) 张")
                 }
-            }.clipShape(RoundedRectangle(cornerRadius:13))
+            }.clipShape(RoundedRectangle(cornerRadius:store.prefs.mediaCorner))
             .fullScreenCover(item:$selection) { selection in GalleryView(selection:selection) }
         }
     }
@@ -401,6 +401,7 @@ struct GalleryView: View {
 struct PlayerView: View {
     var url:URL
     var audio = false
+    @EnvironmentObject private var store:Store
     @State private var player:AVPlayer?
     var body: some View {
         Group {
@@ -417,7 +418,7 @@ struct PlayerView: View {
                         .background(.black.opacity(0.77))
                 }.buttonStyle(.plain)
             }
-        }.frame(height:audio ? 72 : 224).clipShape(RoundedRectangle(cornerRadius:13))
+        }.frame(height:audio ? 72 : 224).clipShape(RoundedRectangle(cornerRadius:audio ? 13 : store.prefs.mediaCorner))
     }
 }
 

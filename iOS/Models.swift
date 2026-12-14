@@ -83,6 +83,19 @@ enum HomeSection:String,Hashable {
         return list
     }
 }
+struct VersionTaps {
+    private var previous:TimeInterval?
+    private var taps = 0
+    mutating func register(at time:TimeInterval) -> Bool {
+        if let previous,time >= previous,time-previous < 0.5 { taps += 1 }
+        else { taps = 1 }
+        previous = time
+        guard taps == 7 else { return false }
+        taps = 0
+        return true
+    }
+}
+
 enum ForumAction:String,Codable,CaseIterable {
     case post, refresh, backToTop, hide
     var label:String {
@@ -787,14 +800,22 @@ struct Story: Identifiable {
         result.eventLabel = kind == 2 ? "赞了我" : (kind == 1 ? "提到了我" : "回复了我")
         return result
     }
-    static func from(_ data: Node, forum: String = "") -> [Story] {
+    static func from(_ data: Node, forum: String = "", concerns:Bool = false) -> [Story] {
         let users = Member.index(data)
         var feedback:[String:[DislikeReason]] = [:]
         for item in data["thread_personalized"].list {
             feedback[item["tid"].value] = item["dislikeResource"].list.compactMap(DislikeReason.init).unique()
         }
         return data.rows("thread_list","threadInfo","post_list","general_list").compactMap { n in
-            let row = n["thread"].present ? n["thread"] : n
+            // UserLike's threadInfo contains ConcernData. HotThreadList uses the
+            // same key for direct ThreadInfo records, so keep the two layouts distinct.
+            let row:Node
+            if concerns {
+                guard n["recommendType"].int == 1,n["threadList"]["threadId"].int > 0 else { return nil }
+                row = n["threadList"]
+            } else {
+                row = n["thread"].present ? n["thread"] : n
+            }
             guard !row["ala_info"].present, !row["ad_info"].present, !row["is_ad"].yes else { return nil }
             var s = Story(row, users:users, forum:forum)
             s.reasons = feedback[s.tid] ?? []

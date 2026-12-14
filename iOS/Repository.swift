@@ -84,7 +84,7 @@ enum Feed: Hashable {
         }
     }
     var hasIndependentCursor:Bool {
-        switch self { case .tab,.messages(2): true; default: false }
+        switch self { case .tab,.messages(2),.following: true; default: false }
     }
 }
 
@@ -119,6 +119,18 @@ struct ContactPage {
     }
 }
 
+struct FollowingRefresh:Codable {
+    private var stamps:[String:Int] = [:]
+    func initial(owner:String,remember:Bool) -> Cursor {
+        Cursor(stamp:remember && owner.number > 0 ? max(0,stamps[owner] ?? 0) : 0)
+    }
+    mutating func record(_ stamp:Int,owner:String,current:String,remember:Bool) {
+        guard remember,owner.number > 0,owner == current,stamp > 0 else { return }
+        stamps[owner] = stamp
+    }
+    mutating func clear(_ owner:String) { stamps[owner] = nil }
+}
+
 struct Cursor {
     var page = 1, stamp = 0
     var tag = "", last = "", forumID = ""
@@ -144,6 +156,18 @@ struct Batch {
     var topics = [HotTopic]()
     var note = ""
     var recent: [String] = []
+
+    static func following(_ data:Node,cursor:Cursor) -> Batch {
+        var next = cursor
+        next.page += 1
+        next.tag = data["pageTag"].value
+        // ConcernViewModel carries the first refresh's request time across all pages.
+        if cursor.page == 1 { next.stamp = max(0,data["requestUnix"].int) }
+        next.hasMore = data["hasMore"].yes && !next.tag.clean.isEmpty
+            && next.tag != cursor.tag && next.seen.insert(next.tag).inserted
+        let stories = Story.from(data,concerns:true).unique()
+        return Batch(stories:stories,next:next)
+    }
 }
 
 struct FloorPage {
@@ -250,11 +274,9 @@ extension Client {
             result.topics = data["topicList"].list.map(HotTopic.init)
             next.hasMore = false
         case .following:
+            guard account != nil else { throw Failure("请先登录后查看关注动态。") }
             let d = try await rpc("UserLike",["pageTag":c.tag,"lastRequestUnix":c.stamp,"followType":1,"loadType":load])
-            result.stories = Story.from(d)
-            next.tag = d["pageTag"].value
-            next.stamp = d["requestUnix"].int
-            next.hasMore = d["hasMore"].yes
+            return Batch.following(d,cursor:c)
         case let .forum(name,sort,cid):
             if !c.pending.isEmpty {
                 let ids = Array(c.pending.prefix(30))

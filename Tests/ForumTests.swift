@@ -1,6 +1,16 @@
 import Foundation
 
 func testForumPreferencesAndLikes() throws {
+    var taps = VersionTaps()
+    for tick in 0..<6 { precondition(!taps.register(at:Double(tick)/4)) }
+    // Exactly 500 ms starts a new sequence. Seven fast taps toggle only once.
+    for tick in 7..<13 { precondition(!taps.register(at:Double(tick)/4)) }
+    precondition(taps.register(at:3.25))
+    for tick in 14..<20 { precondition(!taps.register(at:Double(tick)/4)) }
+    precondition(taps.register(at:5))
+    precondition(!taps.register(at:0))
+    print("PASS: experimental settings require seven consecutive taps less than half a second apart")
+
     var orders = ForumOrders()
     precondition(orders.order(for:"测试",default:-1) == -1 && orders.order(for:"测试",default:9) == 0)
     orders[" 测试 "] = 1

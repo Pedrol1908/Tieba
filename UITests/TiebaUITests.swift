@@ -19,6 +19,21 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testFollowingSkipsUnsupportedPageAndOpensNextBatch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "following-fixture"
+        app.launch()
+        let next = element(app,"feed.continue")
+        tap(next)
+        let story = element(app,"story.open.172")
+        XCTAssertTrue(story.waitForExistence(timeout:15))
+        XCTAssertTrue(story.label.contains("关注动态测试帖"))
+        XCTAssertFalse(element(app,"story.open.171").exists)
+        XCTAssertFalse(next.exists)
+        XCTAssertTrue(app.staticTexts["已显示全部"].waitForExistence(timeout:10))
+    }
     func testThreadLikeUndoAndFailedWriteRequiresReload() {
         continueAfterFailure = false
         let app = XCUIApplication()

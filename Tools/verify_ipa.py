@@ -47,6 +47,7 @@ with zipfile.ZipFile(ipa) as z:
     data = z.read(prefix+'Tieba')
     for forbidden in [b'TIEBA_PREVIEW',b'fixture-only',b'FixtureServer',b'OfflineRequests',b'wallpaper.fixture',b'collapsed-gallery',
                   b'forum-fixture',b'ForumControlsPreview',b'like-fixture',b'ThreadLikePreview',b'like.fixture.reload',
+                  b'following-fixture',b'fixture-next','关注动态测试帖'.encode(),
                   '载入裁切样图'.encode(),'本地图片预览'.encode()]:
         assert forbidden not in data, 'debug/test component in release binary'
     magic,arch,subtype,kind,ncmds = struct.unpack_from('<5I',data)

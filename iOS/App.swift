@@ -29,6 +29,9 @@ struct Preferences: Codable {
     var preserveImageFile:Bool?
     var suppressSafeNotice:Bool?
     var checkPreviews:Bool?
+    var showExperimentalFeatures:Bool?
+    var mediaRadius:Int?
+    var mediaCorner:CGFloat { CGFloat(min(24,max(0,mediaRadius ?? 8))) }
     var syncClient:Bool?
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
     var blacklist = FilterRules()
@@ -101,6 +104,9 @@ enum Local {
     @Published var visits = Local.read("visits",[Visit]()) { didSet { Local.save("visits",visits) } }
     @Published var recent = Local.read("recent",[String]()) { didSet { Local.save("recent",recent) } }
     @Published var forumOrders = Local.read("forumOrders",ForumOrders()) { didSet { Local.save("forumOrders",forumOrders) } }
+    var followingRefresh = Local.read("followingRefresh",FollowingRefresh()) {
+        didSet { Local.save("followingRefresh",followingRefresh) }
+    }
     @Published var searches = Local.read("searches",[String]()) { didSet { Local.save("searches",searches) } }
     @Published var drafts = Local.read("drafts",[Draft]()) { didSet { Local.save("drafts",drafts) } }
     @Published var savedBars = Local.read("pinnedBars",[String]()) { didSet { Local.save("pinnedBars",savedBars) } }
@@ -281,6 +287,7 @@ enum Local {
             try Keychain.save(all)
             accounts = all
             drafts.removeAll { $0.uid == id }
+            followingRefresh.clear(id)
             prefs.previousSignDays?[id] = nil
             if selected == id { switchTo("") }
         } catch { alert = error.localizedDescription }
@@ -516,6 +523,8 @@ struct RootView: View {
                 ForumControlsPreview()
             } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "like-fixture" {
                 ThreadLikePreview()
+            } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "following-fixture" {
+                FeedView(feed:.following)
             } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "collapsed-gallery" {
                 let urls = Emote.catalog.compactMap { $0.sources.first?.absoluteString }
                 PhotoGrid(links:Array(urls.prefix(2)),collapsed:true)
