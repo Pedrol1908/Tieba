@@ -24,7 +24,7 @@ struct CommentView: View {
             if story.collected && story.mark == post.id {
                 Label("收藏位置",systemImage:"bookmark.fill").font(.caption).foregroundStyle(.tint)
             }
-            ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly,postID:post.id))
+            ContentView(parts:post.body,context:GalleryContext(story,authorOnly:authorOnly,postID:post.id),knownVideo:story.video)
             if post.video != story.video, let url = post.video.secureURL { PlayerView(url:url) }
             if !immersive {
                 if parent.isEmpty && (post.count > 0 || !post.children.isEmpty) { replies }
@@ -92,7 +92,9 @@ struct CommentView: View {
                     vote(false)
                 } label: {
                     let diff = isLiked == post.liked ? 0 : (isLiked ? 1 : -1)
-                    Label(max(0,post.likes+diff).brief,systemImage:isLiked ? "hand.thumbsup.fill":"hand.thumbsup")
+                    let total = max(0,post.likes+diff)
+                    if total > 0 { Label(total.brief,systemImage:isLiked ? "hand.thumbsup.fill":"hand.thumbsup") }
+                    else { Image(systemName:isLiked ? "hand.thumbsup.fill":"hand.thumbsup") }
                 }.disabled(busy)
             } else if post.likes > 0 { Label(post.likes.brief,systemImage:"hand.thumbsup").foregroundStyle(.secondary) }
         }.font(.footnote)
@@ -190,7 +192,7 @@ struct ReportView:View {
 }
 
 private enum Block {
-    case text(Text), photo(Int), audio(URL)
+    case text(Text), photos([Int]), audio(URL,Int,String), video(URL,URL?), page(String,URL)
 }
 struct ContentView: View {
     let parts:[Segment]
@@ -199,9 +201,14 @@ struct ContentView: View {
     @State private var gallery:GallerySelection?
     @State private var emotesLoaded = false
     @State private var browser:BrowserPage?
+    @State private var width:CGFloat = 0
+    @State private var saving = false
+    @State private var result = ""
+    var knownVideo = ""
     var photos:[Segment] { parts.filter { $0.image.secureURL != nil } }
+    private var columns:Int { PhotoColumns.count(width:width) }
     private var blocks:[Block] {
-        var out:[Block] = [], line = AttributedString(), pic = 0
+        var out:[Block] = [], line = AttributedString(), pic = 0, group = [Int]()
         var richLine:Text?
         func append(_ text:Text) {
             if let start = richLine { richLine = Text("\(start)\(text)") } else { richLine = text }
@@ -209,13 +216,23 @@ struct ContentView: View {
         func appendText() {
             if !line.characters.isEmpty { append(Text(line)); line = AttributedString() }
         }
-        func flush() {
+        func flushText() {
             appendText()
             if let text = richLine { out.append(.text(text)); richLine = nil }
         }
+        func flushPhotos() {
+            if !group.isEmpty { out.append(.photos(group)); group = [] }
+        }
         for p in parts {
-            if p.image.secureURL != nil { flush(); out.append(.photo(pic)); pic += 1; continue }
-            if let audio = p.voice.secureURL { flush(); out.append(.audio(audio)); continue }
+            if p.image.secureURL != nil { flushText(); group.append(pic); pic += 1; continue }
+            flushPhotos()
+            if let audio = p.voice.secureURL { flushText(); out.append(.audio(audio,p.voiceSeconds,p.voiceAlternative)); continue }
+            if let video = p.video.secureURL {
+                flushText()
+                if p.video != knownVideo { out.append(.video(video,p.videoCover.secureURL)) }
+                continue
+            }
+            if let page = p.videoPage.secureURL { flushText(); out.append(.page(p.text.isEmpty ? "打开视频网页" : p.text,page)); continue }
             if !p.emote.isEmpty && store.prefs.showPictures,
                let icon = Emoticons.inline(p.emote,points:18 * store.prefs.fontScale) {
                 appendText()
@@ -227,7 +244,8 @@ struct ContentView: View {
             else if let url = p.link.secureURL { rich.link = url }
             line.append(rich)
         }
-        flush()
+        flushText()
+        flushPhotos()
         return out
     }
     var body:some View {
@@ -249,26 +267,100 @@ struct ContentView: View {
                             }
                             return .systemAction
                         })
-                case let .photo(index):
-                    if links.indices.contains(index) {
-                        Button {
-                            gallery = GallerySelection(links:links,index:index,context:context)
-                        } label: {
-                            if store.showPhotos {
-                                let preview = images[index].preview.secureURL
-                                InlinePhoto(url:store.preferOriginal ? links[index].secureURL : (preview ?? links[index].secureURL))
-                            } else { Label("查看图片 \(index+1)",systemImage:"photo") }
-                        }.buttonStyle(.plain)
-                    }
-                case let .audio(url): PlayerView(url:url,audio:true)
+                case let .photos(group):
+                    photoGroup(group,images:images,links:links)
+                case let .audio(url,seconds,alternative):
+                    PlayerView(url:url,audio:true,seconds:seconds,alternative:alternative.secureURL)
+                case let .video(url,cover):
+                    PlayerView(url:url,cover:cover)
+                case let .page(title,url):
+                    Button {
+                        if store.prefs.browser == 1 { browser = BrowserPage(url:url) }
+                        else { UIApplication.shared.open(url) }
+                    } label: { Label(title,systemImage:"play.rectangle") }
+                        .buttonStyle(.borderless).font(.subheadline)
                 }
             }
         }.task(id:parts) {
             if store.showPhotos && parts.contains(where:{ !$0.emote.isEmpty }) {
                 if await Emoticons.learn(parts) { emotesLoaded.toggle() }
             }
+        }.background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { width = proxy.size.width }
+                    .onChange(of:proxy.size.width) { _,value in width = value }
+            }
         }.fullScreenCover(item:$gallery) { item in GalleryView(selection:item) }
         .sheet(item:$browser) { page in BrowserView(page:page).ignoresSafeArea() }
+        .alert(result,isPresented:Binding(get:{ !result.isEmpty },set:{ if !$0 { result = "" } })) { Button("好",role:.cancel) {} }
+    }
+    @ViewBuilder private func photoGroup(_ group:[Int],images:[Segment],links:[String]) -> some View {
+        if !store.showPhotos {
+            Label("查看图片 \(group.count) 张",systemImage:"photo")
+        } else if group.count == 1,let index = group.first,links.indices.contains(index) {
+            Button { gallery = GallerySelection(links:links,index:index,context:context) } label: {
+                let preview = images[index].preview.secureURL
+                InlinePhoto(url:store.preferOriginal ? links[index].secureURL : (preview ?? links[index].secureURL))
+            }.buttonStyle(.plain)
+            .contextMenu { photoMenu(index,images:images,links:links) }
+        } else {
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:columns),spacing:4) {
+                ForEach(group,id:\.self) { index in
+                    if links.indices.contains(index) {
+                        Button { gallery = GallerySelection(links:links,index:index,context:context) } label: {
+                            let preview = images[index].preview.secureURL
+                            RemoteImage(url:store.preferOriginal ? links[index].secureURL : (preview ?? links[index].secureURL),size:columns == 1 ? 900 : 420)
+                                .aspectRatio(columns == 1 ? 1.4 : 1,contentMode:.fit)
+                        }.buttonStyle(.plain)
+                        .accessibilityLabel("图片 \(index+1)，共 \(links.count) 张")
+                        .contextMenu { photoMenu(index,images:images,links:links) }
+                    }
+                }
+            }.clipShape(.rect(cornerRadius:store.prefs.mediaCorner))
+        }
+    }
+    @ViewBuilder private func photoMenu(_ index:Int,images:[Segment],links:[String]) -> some View {
+        if links.indices.contains(index) {
+            Button("保存当前图片",systemImage:"square.and.arrow.down") { saveAll([links[index]]) }
+            let original = images[index].image.secureURL
+            if let original, original.absoluteString != links[index] {
+                Button("保存原图",systemImage:"arrow.down.circle") { saveAll([original.absoluteString]) }
+            }
+            Button("保存本楼全部图片",systemImage:"photo.stack") {
+                saveAll(ThreadPictures.floor(parts,preferOriginal:store.preferOriginal).map(\.absoluteString))
+            }
+            if let original {
+                Button("收藏为表情",systemImage:"face.smiling") {
+                    Task {
+                        do { try await SavedSticker.add(original); result = "已收藏到本机表情" }
+                        catch { result = error.localizedDescription }
+                    }
+                }
+            }
+        }
+    }
+    private func saveAll(_ values:[String]) {
+        guard !saving else { return }
+        var seen = Set<String>(), urls = [URL]()
+        for value in values {
+            guard let url = value.secureURL, seen.insert(url.absoluteString).inserted else { continue }
+            urls.append(url)
+        }
+        guard !urls.isEmpty else { result = "没有可保存的图片"; return }
+        saving = true
+        Task {
+            defer { saving = false }
+            var saved = 0
+            for url in urls {
+                do { try await Pictures.save(url); saved += 1 }
+                catch {
+                    result = saved > 0 ? "已保存 \(saved) 张，其余失败：\(error.localizedDescription)" : error.localizedDescription
+                    return
+                }
+            }
+            result = "已保存 \(saved) 张图片到相册"
+        }
     }
 }
 private struct AnimatedPhoto:UIViewRepresentable {

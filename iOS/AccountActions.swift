@@ -238,7 +238,7 @@ struct Composer:View {
     private var preserve:Bool { store.prefs.original && store.prefs.preserveImageFile == true }
     private var containsSource:Bool { original && preserve && attachments.contains { $0.high.unchanged } }
     private var maySubmit:Bool {
-        !working && !sent && !decoding && store.canWrite && !draft.uid.isEmpty && store.selected == draft.uid &&
+        !working && !sent && !decoding && !draft.titleTooLong && store.canWrite && !draft.uid.isEmpty && store.selected == draft.uid &&
         (!draft.text.clean.isEmpty || !attachments.isEmpty)
     }
     init(initial:Draft) {
@@ -253,6 +253,18 @@ struct Composer:View {
                 Section(draft.bar.barLabel) {
                     if draft.tid.isEmpty {
                         TextField("标题（可选）",text:$draft.title)
+                            .accessibilityIdentifier("composer.title")
+                        HStack(spacing:8) {
+                            Text("\(draft.titleUnits)/\(Draft.titleLimit)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(draft.titleTooLong ? Color.red : Color.secondary)
+                                .accessibilityIdentifier("composer.titleCount")
+                            if draft.titleTooLong {
+                                Text("标题超出 \(draft.titleUnits-Draft.titleLimit) 个字符，请缩短后再发布。")
+                                    .font(.caption).foregroundStyle(.red)
+                                    .accessibilityIdentifier("composer.titleOverflow")
+                            }
+                        }
                         Toggle("在个人主页隐藏",isOn:$draft.hidden)
                     }
                     TextEditor(text:$draft.text,selection:$selection).frame(minHeight:180)

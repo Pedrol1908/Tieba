@@ -684,6 +684,7 @@ extension Client {
               draft.sub.isEmpty || (draft.sub.number > 0 && draft.pid.number > 0) else {
             throw Failure("请重新确认发帖账号、内容和目标贴吧或楼层")
         }
+        try draft.validateTitle()
         if draft.tid.isEmpty {
             let params = ["content":content,"kw":draft.bar,"fid":draft.fid,"title":draft.title,"is_hide":draft.hidden ? "1":"0",
                           "is_ntitle":draft.title.clean.isEmpty ? "1":"0","is_feedback":"0","reply_uid":"null","takephoto_num":"0",

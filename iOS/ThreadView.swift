@@ -34,6 +34,7 @@ struct ThreadView:View {
     @State private var jump = false
     @State private var jumpPage = false
     @State private var mutatingStory = false
+    @State private var suppressBookmarkPrompt = false
     @State private var delete = false
     @State private var reporting = false
     @State private var safeNotice = false
@@ -170,7 +171,10 @@ struct ThreadView:View {
             } else { await fetch(0,pid:active) }
             if !Task.isCancelled && story != nil && issue.isEmpty { loadedRevision = version }
         }
-        .onDisappear { if let story { record(story) } }
+        .onDisappear {
+            if let story { record(story) }
+            scheduleBookmarkPrompt()
+        }
         .sheet(item:$selection,onDismiss:{
             if let pendingDraft {
                 self.pendingDraft = nil
@@ -191,10 +195,33 @@ struct ThreadView:View {
             Button("删除主题",role:.destructive) {
                 guard let story else { return }
                 Task {
-                    do { try await store.client.remove(story,post:nil); store.revision += 1; dismiss() }
+                    do { try await store.client.remove(story,post:nil); suppressBookmarkPrompt = true; store.revision += 1; dismiss() }
                     catch { store.alert = error.localizedDescription }
                 }
             }
+        }
+    }
+    /// ThreadPage.kt asks before leaving a collected thread, then writes one addstore for the last visible floor.
+    private func scheduleBookmarkPrompt() {
+        guard let story,!suppressBookmarkPrompt,selection == nil,!delete,!reporting,!jump else { return }
+        let visible = active.or(target)
+        guard let floor = posts.first(where:{ $0.id == visible })?.floor,
+              let pid = BookmarkMark.candidate(collected:story.collected,canWrite:store.canWrite,visible:visible,
+                                               mark:story.mark,firstPost:story.pid,floor:floor) else { return }
+        let owner = store.selected, session = store.writeSession, thread = tid
+        Task { @MainActor in
+            // Give a cancelled swipe-back and a pushed child view time to restore this screen.
+            try? await Task.sleep(for:.milliseconds(450))
+            guard UIApplication.shared.applicationState == .active else { return }
+            let stillOpen = store.path.contains { route in
+                switch route {
+                case let .thread(id,_), let .savedThread(id,_), let .nested(id,_,_), let .replies(id), let .resumed(id,_,_):
+                    return id == thread
+                default: return false
+                }
+            }
+            guard !stillOpen,store.selected == owner,store.writeSession == session,store.canWrite else { return }
+            store.pendingBookmark = BookmarkUpdate(story:story,pid:pid,floor:floor,mark:story.mark,owner:owner,session:session)
         }
     }
     private func record(_ story:Story) {

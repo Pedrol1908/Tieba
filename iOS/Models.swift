@@ -516,6 +516,8 @@ struct Emote: Decodable,Identifiable {
 struct Segment: Hashable {
     var text = "", image = "", link = "", voice = "", uid = "", emote = "", label = ""
     var preview = ""
+    var voiceSeconds = 0, voiceAlternative = ""
+    var video = "", videoCover = "", videoPage = ""
     init(_ n: Node) {
         let kind = n["type"].int
         text = n.text("text","content").or(n.value)
@@ -529,9 +531,22 @@ struct Segment: Hashable {
             if !label.isEmpty { text = "#(\(label))" }
         } else if kind == 10 || n["voiceMD5"].present {
             let md5 = n.text("voiceMD5","voice_md5")
-            if !md5.isEmpty { voice = "https://c.tieba.baidu.com/c/p/voice?voice_md5=\(md5.encoded)&play_from=pb_voice_play" }
+            // Extensions.kt passes duringTime and VoicePlayerView.kt converts the milliseconds to seconds.
+            let milliseconds = n.text("duringTime","during_time").number
+            voiceSeconds = milliseconds > 0 ? max(1,Int((Double(milliseconds)/1000).rounded())) : 0
+            if !md5.isEmpty {
+                let query = "voice_md5=\(md5.encoded)&play_from=pb_voice_play"
+                voice = "https://c.tieba.baidu.com/c/p/voice?" + query
+                voiceAlternative = "https://tiebac.baidu.com/c/p/voice?" + query
+            }
+        } else if kind == 5 {
+            // PbContentRender.kt reads link as the direct video, src as the cover and text as the web page.
+            video = n.text("link").secureURL?.absoluteString ?? ""
+            videoCover = n.text("src").secureURL?.absoluteString ?? ""
+            videoPage = n.text("text").secureURL?.absoluteString ?? ""
+            if !videoPage.isEmpty && text == videoPage { text = "" }
         } else if kind == 4 { uid = n.text("uid") }
-        if n["link"].value.secureURL != nil { link = n["link"].value }
+        if kind != 5,n["link"].value.secureURL != nil { link = n["link"].value }
     }
 }
 
@@ -668,6 +683,18 @@ struct Story: Identifiable {
     var id: String { eventID.or(tid + (isReply ? ":\(pid)" : "")) }
     var link: String { "https://tieba.baidu.com/p/\(tid)" + (isReply && !pid.isEmpty ? "?pid=\(pid)#\(pid)" : "") }
 
+    /// ThreadPage.kt and SubPostsPage.kt display agree.diffAgreeNum. An explicit zero stays a value, not a missing field.
+    static func agreeCount(_ n:Node) -> Int {
+        let agree = n["agree"].present ? n["agree"] : n
+        for key in ["diffAgreeNum","diff_agree_num"] where agree[key].present {
+            return max(0,agree[key].int)
+        }
+        for key in ["agreeNum","agree_num"] where agree[key].present {
+            return max(0,agree[key].int)
+        }
+        return max(0,n.text("agreeNum","agree_num","like_num").number)
+    }
+
     init(_ item: Node = Node(), users: [String:Member] = [:], forum: String = "", reply: Bool = false) {
         let n = item["thread_info"].present ? item["thread_info"] : item
         let main = n["main_post"]
@@ -719,13 +746,14 @@ struct Story: Identifiable {
         video = movie.text("videoUrl","video_url")
         cover = movie.text("thumbnailUrl","thumbnail_url").or(n.text("tShareImg"))
         replies = n.text("replyNum","reply_num","post_num","count").number
-        likes = max(0,n.text("agreeNum","agree_num","like_num").or(n["agree"].text("agreeNum","agree_num")).number)
+        likes = Self.agreeCount(n)
         views = n.text("viewNum","view_num").number
         time = n.text("createTime","create_time","time","last_time","modified_time","lastTimeInt").number
         pinned = n["isTop"].yes || n["is_top"].yes
         good = n["isGood"].yes || n["is_good"].yes
         liked = n["agree"]["hasAgree"].present ? n["agree"]["hasAgree"].yes : n["user_agree"].yes
-        collected = n["collectStatus"].yes
+        // ThreadPage.kt checks collectStatus != 0; the protocol field is int32, not a boolean string.
+        collected = n["collectStatus"].number != 0 || n["collectStatus"].yes
         mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
         ballot = Ballot(n["poll_info"])
@@ -863,7 +891,7 @@ struct Comment: Identifiable {
         if person.id.isEmpty { person.id = n["author_id"].value }
         author = person
         body = n["content"].list.map(Segment.init)
-        likes = n["agree"]["agreeNum"].int
+        likes = Story.agreeCount(n)
         liked = n["agree"]["hasAgree"].yes
         children = n["sub_post_list"]["sub_post_list"].list.map { Comment($0, users) }
         video = n["video_info"].text("videoUrl","video_url")
@@ -942,6 +970,21 @@ struct Visit: Identifiable, Codable, Equatable {
     var floor:Int?
     var id: String { tid }
 }
+struct HistoryGroup: Identifiable {
+    let title:String
+    let visits:[Visit]
+    var id:String { title }
+}
+extension Array where Element == Visit {
+    /// HistoryListViewModel.kt groups entries into 今天 and 更早; the DAO still pages 100 rows at a time.
+    func historyGroups(now:Date = Date(),calendar:Calendar = .current) -> [HistoryGroup] {
+        var today = [Visit](), earlier = [Visit]()
+        for visit in self {
+            if calendar.isDate(visit.at,inSameDayAs:now) { today.append(visit) } else { earlier.append(visit) }
+        }
+        return [HistoryGroup(title:"今天",visits:today),HistoryGroup(title:"更早",visits:earlier)].filter { !$0.visits.isEmpty }
+    }
+}
 struct AvatarCrop {
     let source:CGSize
     var scale:CGFloat = 1
@@ -962,6 +1005,16 @@ struct Draft: Identifiable, Codable, Equatable {
     var id: String { [uid,bar,tid,pid,sub].joined(separator:"/") }
     var label: String { tid.isEmpty ? "发布主题" : (target.isEmpty ? "回复帖子" : "回复 \(target)") }
     var acceptsImages:Bool { pid.isEmpty && sub.isEmpty }
+    /// ReplyPage.kt only accepts titles with at most 31 UTF-16 code units. The limit never applies to replies.
+    static let titleLimit = 31
+    var titleUnits:Int { title.utf16.count }
+    var titleTooLong:Bool { tid.isEmpty && titleUnits > Draft.titleLimit }
+    func validateTitle() throws {
+        guard tid.isEmpty else { return }
+        guard titleUnits <= Draft.titleLimit else {
+            throw Failure("标题最多 \(Draft.titleLimit) 个字符，当前 \(titleUnits) 个。请缩短后再发布。")
+        }
+    }
     func content(pictures:[String],tail:String) throws -> String {
         guard pictures.count <= 9,acceptsImages || pictures.isEmpty else { throw Failure("楼中楼仅支持文字和默认表情，其他帖子最多 9 张图。") }
         guard !text.clean.isEmpty || !pictures.isEmpty else { throw Failure("请先输入内容") }
@@ -986,4 +1039,37 @@ struct Draft: Identifiable, Codable, Equatable {
 struct PublishReceipt {
     let id:String
     var experience = 0
+}
+
+enum PhotoColumns {
+    /// PbContentRender.kt lays consecutive pictures out in 1, 2 and 3 columns for compact, medium and expanded widths.
+    static func count(width:CGFloat) -> Int {
+        if width < 568 { return 1 }
+        if width < 808 { return 2 }
+        return 3
+    }
+}
+
+enum ThreadPictures {
+    /// ThreadPage.kt collects pictures from the current floor only, prefers the original and removes duplicates.
+    static func floor(_ parts:[Segment],preferOriginal:Bool) -> [URL] {
+        var seen = Set<String>(), pictures = [URL]()
+        for part in parts {
+            let raw = preferOriginal ? part.image : part.preview.or(part.image)
+            guard let url = raw.secureURL else { continue }
+            guard seen.insert(url.absoluteString).inserted else { continue }
+            pictures.append(url)
+        }
+        return pictures
+    }
+}
+
+enum BookmarkMark {
+    /// ThreadPage.kt only offers the prompt when the thread is collected, the floor is valid and the mark differs.
+    static func candidate(collected:Bool,canWrite:Bool,visible:String,mark:String,firstPost:String,floor:Int?) -> String? {
+        guard collected,canWrite else { return nil }
+        guard visible.number > 0,visible != firstPost,visible != mark else { return nil }
+        guard let floor,floor > 0 else { return nil }
+        return visible
+    }
 }

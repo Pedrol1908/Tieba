@@ -191,22 +191,35 @@ struct HistoryView:View {
     @State private var text = ""
     @State private var index = 0
     @State private var clear = false
+    @State private var limit = 100
     var body:some View {
         List {
             Picker("历史类型",selection:$index) { Text("帖子").tag(0); Text("贴吧").tag(1); Text("搜索").tag(2) }.pickerStyle(.segmented)
             if index == 0 {
-                ForEach(store.visits.filter { text.isEmpty || ($0.title+$0.bar).localizedCaseInsensitiveContains(text) }) { h in
-                    NavigationLink(value:store.prefs.resume ? Route.resumed(h.tid,h.pid,h.authorOnly ?? store.prefs.lz) : Route.thread(h.tid,"")) {
-                        VStack(alignment:.leading,spacing:6) {
-                            Text(h.title).lineLimit(2)
-                            if let floor = h.floor,floor > 0 {
-                                Text("上次读到第 \(floor) 楼" + (h.authorOnly == true ? " · 只看楼主" : "")).font(.caption).foregroundStyle(.tint)
-                            }
-                            Text(h.bar.barLabel + " · " + h.at.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+                let filtered = store.visits.filter { text.isEmpty || ($0.title+$0.bar).localizedCaseInsensitiveContains(text) }
+                ForEach(Array(filtered.prefix(limit)).historyGroups()) { group in
+                    Section(group.title) {
+                        ForEach(group.visits) { h in
+                            NavigationLink(value:store.prefs.resume ? Route.resumed(h.tid,h.pid,h.authorOnly ?? store.prefs.lz) : Route.thread(h.tid,"")) {
+                                VStack(alignment:.leading,spacing:6) {
+                                    Text(h.title).lineLimit(2)
+                                    if let floor = h.floor,floor > 0 {
+                                        Text("上次读到第 \(floor) 楼" + (h.authorOnly == true ? " · 只看楼主" : "")).font(.caption).foregroundStyle(.tint)
+                                    }
+                                    Text(h.bar.barLabel + " · " + h.at.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.swipeActions { Button("删除",role:.destructive) { store.visits.removeAll { $0.tid == h.tid } } }
                         }
-                    }.swipeActions { Button("删除",role:.destructive) { store.visits.removeAll { $0.tid == h.tid } } }
+                    }
                 }
-                if store.visits.isEmpty { StatusView(message:"暂无浏览历史") }
+                if filtered.count > limit {
+                    Button("加载更多（\(min(limit+100,filtered.count))/\(filtered.count)）") { limit += 100 }
+                        .accessibilityIdentifier("history.more")
+                }
+                if filtered.isEmpty { StatusView(message:"暂无浏览历史") }
+                Section {
+                    Text("按今天和更早分组，每页 100 条，最多保留 500 条。").font(.footnote).foregroundStyle(.secondary)
+                }
             } else {
                 let rows = index == 1 ? store.recent : store.searches
                 ForEach(rows.filter { text.isEmpty || $0.localizedCaseInsensitiveContains(text) },id:\.self) { value in
@@ -221,6 +234,8 @@ struct HistoryView:View {
                 if rows.isEmpty { StatusView(message:"暂无记录") }
             }
         }.navigationTitle("浏览历史").searchable(text:$text)
+        .onChange(of:text) { _,_ in limit = 100 }
+        .onChange(of:index) { _,_ in limit = 100 }
         .toolbar { Button("清空",systemImage:"trash") { clear = true } }
         .confirmationDialog("确定清空当前分类？",isPresented:$clear,titleVisibility:.visible) {
             Button("清空",role:.destructive) {

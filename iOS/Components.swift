@@ -401,24 +401,51 @@ struct GalleryView: View {
 struct PlayerView: View {
     var url:URL
     var audio = false
+    var seconds = 0
+    var cover:URL?
+    var alternative:URL?
     @EnvironmentObject private var store:Store
     @State private var player:AVPlayer?
+    @State private var attempt = 0
+    @State private var problem = ""
     var body: some View {
         Group {
             if let player {
                 VideoPlayer(player:player).onDisappear { player.pause() }
             } else {
-                Button {
-                    let p = AVPlayer(url:url)
-                    player = p
-                    p.play()
-                } label: {
-                    Label(audio ? "播放语音" : "播放视频",systemImage:audio ? "waveform" : "play.circle.fill")
-                        .font(.headline).foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity)
-                        .background(.black.opacity(0.77))
-                }.buttonStyle(.plain)
+                VStack(spacing:6) {
+                    Button { open() } label: {
+                        ZStack {
+                            if let cover { RemoteImage(url:cover,size:640).overlay(Color.black.opacity(0.25)) }
+                            Label(label,systemImage:audio ? "waveform" : "play.circle.fill")
+                                .font(.headline).foregroundStyle(.white)
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(.black.opacity(0.77))
+                    }.buttonStyle(.plain).accessibilityIdentifier(audio ? "voice.play" : "video.play")
+                    if !problem.isEmpty { Text(problem).font(.caption).foregroundStyle(.secondary) }
+                }
             }
         }.frame(height:audio ? 72 : 224).clipShape(RoundedRectangle(cornerRadius:audio ? 13 : store.prefs.mediaCorner))
+    }
+    private var label:String {
+        guard audio else { return "播放视频" }
+        return seconds > 0 ? "播放语音 · \(seconds) 秒" : "播放语音"
+    }
+    private func open() {
+        problem = ""
+        let source = attempt == 0 ? url : (alternative ?? url)
+        let item = AVPlayerItem(url:source)
+        let p = AVPlayer(playerItem:item)
+        player = p
+        p.play()
+        Task { @MainActor in
+            try? await Task.sleep(for:.seconds(4))
+            guard player === p,item.status == .failed else { return }
+            player = nil
+            if attempt == 0,alternative != nil {
+                attempt = 1
+                open()
+            } else { problem = audio ? "语音加载失败，请重试。" : "视频加载失败，请重试。" }
+        }
     }
 }
 

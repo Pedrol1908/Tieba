@@ -93,6 +93,16 @@ enum Local {
     }
 }
 
+struct BookmarkUpdate: Identifiable {
+    let story:Story
+    let pid:String
+    let floor:Int
+    let mark:String
+    let owner:String
+    let session:UUID
+    var id:String { story.tid + "/" + pid + "/" + mark }
+}
+
 @MainActor final class Store: ObservableObject {
     static let shared = Store()
     @Published var path = [Route]()
@@ -121,6 +131,7 @@ enum Local {
     @Published var draft: Draft?
     var published:(destination:EntryPoint,experience:Int)?
     @Published var alert = ""
+    @Published var pendingBookmark:BookmarkUpdate?
     @Published var revision = 0
     @Published var followedRevision = 0
     @Published var threadLikes = ThreadLikes()
@@ -328,6 +339,21 @@ enum Local {
         let item = Visit(tid:story.tid,title:story.title,bar:story.bar,pid:pid,authorOnly:authorOnly,floor:floor)
         visits = [item] + visits.filter { $0.id != item.id }.prefix(499)
     }
+    func applyBookmark(_ update:BookmarkUpdate) {
+        pendingBookmark = nil
+        guard canWrite,selected == update.owner,writeSession == update.session,update.story.collected else { return }
+        let session = writeSession, api = client
+        Task {
+            do {
+                try await api.bookmark(update.story,mark:update.pid)
+                guard session == writeSession else { return }
+                alert = "已更新收藏位置到第 \(update.floor) 楼"
+            } catch {
+                guard session == writeSession else { return }
+                alert = error.localizedDescription
+            }
+        }
+    }
     func reactToThread(_ story:Story) {
         guard canWrite,let undo = threadLikes.begin(story) else { return }
         let session = writeSession,owner = selected,api = client
@@ -462,6 +488,12 @@ struct RootView: View {
         .alert("贴吧 Lite",isPresented:Binding(get:{ !store.alert.isEmpty },set:{ if !$0 { store.alert = "" } })) {
             Button("好",role:.cancel) {}
         } message: { Text(store.alert) }
+        .confirmationDialog("更新收藏位置",isPresented:Binding(get:{ store.pendingBookmark != nil },set:{ if !$0 { store.pendingBookmark = nil } }),titleVisibility:.visible,presenting:store.pendingBookmark) { update in
+            Button("更新到第 \(update.floor) 楼") { store.applyBookmark(update) }
+            Button("不更新",role:.cancel) { store.pendingBookmark = nil }
+        } message: { update in
+            Text("这是已收藏的帖子，要把远端收藏位置更新到第 \(update.floor) 楼吗？")
+        }
         .task(id:store.selected) { await store.refreshAccount(); await store.updateInbox() }
         .onChange(of:store.prefs.checkPreviews) { _,_ in Task { await store.checkUpdate() } }
         .onChange(of:store.prefs.syncClient) { _,_ in Task { await store.syncConfiguration() } }
