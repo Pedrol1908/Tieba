@@ -3,6 +3,16 @@ import Foundation
 func testDiscovery() throws {
     func entry(_ raw:String) -> EntryPoint? { URL(string:raw).flatMap(EntryPoint.parse) }
     precondition(entry("tblite://forum/苹果") == .forum("苹果"))
+    precondition(EntryPoint.forumShortcut("  苹果  ") == .forum("苹果"))
+    precondition(EntryPoint.forumShortcut("网吧") == .forum("网吧"))
+    precondition(EntryPoint.forumShortcut("分享 https://wapp.baidu.com/mo/q/m?word=网吧 。") == .forum("网吧"))
+    let link = Bar(name:"测试 吧&?#%+").shortcutURL!
+    precondition(EntryPoint.forumShortcut(link.absoluteString) == .forum("测试 吧&?#%+"))
+    precondition(EntryPoint.forumShortcut("tieba-lite://sign") == nil)
+    precondition(EntryPoint.forumShortcut("https://tieba.baidu.com/p/123") == nil)
+    precondition(EntryPoint.forumShortcut("https://other.example/f?kw=测试") == nil)
+    precondition(EntryPoint.forumShortcut("  \n ") == nil)
+    precondition(EntryPoint.forumShortcut("坏\n名字") == nil)
     precondition(entry("tblite://notifications/2") == .messages(2))
     precondition(entry("tieba-lite://p/123?pid=456&spid=789") == .thread("123","456","789"))
     precondition(entry("com.baidu.tieba://unidispatch/pb?tid=17&hightlight_anchor_pid=19") == .thread("17","19",""))

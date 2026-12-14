@@ -523,20 +523,19 @@ extension Client {
         if !initial.birthdayVisible.isEmpty { value["birthday_show_status"] = initial.birthdayVisible }
         return value
     }
-    @discardableResult func sign(_ bar:Bar, bonus:Bool) async throws -> String {
-        guard bar.id.number > 0,!bar.name.clean.isEmpty,!bar.signed else { throw Failure("请刷新贴吧信息并核对签到状态。") }
-        let reply = try await form("/c/c/forum/sign",["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"])
-        let user = reply["user_info"]
-        guard !user["user_id"].present || user["user_id"].value == account?.id,
-              !user["is_sign_in"].present || user["is_sign_in"].yes else {
-            throw Failure("签到结果与当前账号或状态不符，请刷新核对。")
-        }
-        let points = user["sign_bonus_point"].int
-        return points > 0 ? "已签到 · 经验 +\(points)" : "已签到"
+    @discardableResult func sign(_ bar:Bar, bonus:Bool,forumTBS:String = "") async throws -> ForumSignReceipt {
+        guard bar.id.number > 0,!bar.name.clean.isEmpty,bar.liked,!bar.signed else { throw Failure("请刷新贴吧信息并核对签到状态。") }
+        var fields = ["fid":bar.id,"kw":bar.name,"from_widget":bonus ? "1":"0"]
+        if !forumTBS.isEmpty { fields["tbs"] = forumTBS }
+        let reply = try await form("/c/c/forum/sign",fields)
+        return try ForumSignReceipt(reply,for:bar,viewer:account?.id)
     }
-    func likeBar(_ bar:Bar) async throws {
+    @discardableResult func likeBar(_ bar:Bar,forumTBS:String = "") async throws -> Bar {
         guard bar.id.number > 0,!bar.name.clean.isEmpty else { throw Failure("贴吧信息不完整，请刷新后再试。") }
-        _ = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",["fid":bar.id,"kw":bar.name])
+        var fields = ["fid":bar.id,"kw":bar.name]
+        if !forumTBS.isEmpty { fields["tbs"] = forumTBS }
+        let reply = try await form(bar.liked ? "/c/c/forum/unfavolike":"/c/c/forum/like",fields)
+        return bar.afterFollow(reply)
     }
     func follow(_ user:Member) async throws {
         guard user.id.number > 0,user.id != account?.id,!user.portrait.clean.isEmpty else { throw Failure("请核对目标用户") }

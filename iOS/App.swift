@@ -114,6 +114,8 @@ enum Local {
     @Published var alert = ""
     @Published var revision = 0
     @Published var followedRevision = 0
+    @Published var signRevision = 0
+    var forumRevision:String { "\(selected)/\(followedRevision)/\(signRevision)" }
     @Published var inbox = InboxCounts()
     var unread:Int { inbox.total }
     private var inboxRequest = UUID()
@@ -491,7 +493,9 @@ struct RootView: View {
         switch tab {
         case .home:
             #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "collapsed-gallery" {
+            if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "forum-fixture" {
+                ForumControlsPreview()
+            } else if ProcessInfo.processInfo.environment["TIEBA_PREVIEW"] == "collapsed-gallery" {
                 let urls = Emote.catalog.compactMap { $0.sources.first?.absoluteString }
                 PhotoGrid(links:Array(urls.prefix(2)),collapsed:true)
             } else { HomeView() }

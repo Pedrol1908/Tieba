@@ -56,7 +56,7 @@ actor FixtureServer {
         let locked = Client(account:account,safe:true,useMirror:false,cuid:"OFFLINE")
         let guest = Client(account:nil,safe:true,useMirror:false,cuid:"OFFLINE")
         let story = Story(Node(["tid":11,"pid":12,"forum_id":17,"author_id":41,"forum_name":"示例"] as Object))
-        let bar = Bar(Node(["forum_id":17,"forum_name":"示例"] as Object))
+        let bar = Bar(Node(["forum_id":17,"forum_name":"示例","is_like":1] as Object))
         let draft = Draft(uid:"41",fid:"17",bar:"示例",tid:"11")
         let topic = Draft(uid:"41",fid:"17",bar:"示例")
         let ok = json(["error_code":"0"])
@@ -165,6 +165,7 @@ actor FixtureServer {
             Step(login,json(["error_code":0,"user":["id":"42"],"anti":["tbs":"test"]])),
             Step(login,json(["error_code":0,"user":["id":"41","name_show":"旧名"],"anti":["tbs":"test"]])),
             Step(profile,try proto("GetUserInfo",["user":["id":"41","nameShow":"新名","portrait":"示例"]])),
+            Step("/c/c/forum/sign",json(["error_code":0,"user_info":["user_id":41,"is_sign_in":1]])),
             Step("/c/c/forum/sign",ok),
             Step("/c/c/forum/sign",Data(),status:403),
             Step("/c/c/forum/unfavolike",ok),
@@ -176,9 +177,9 @@ actor FixtureServer {
         let refreshed = try await locked.validated()
         precondition(refreshed.id == "41" && refreshed.name == "新名" && refreshed.verifiedAt != nil)
         try await client.sign(bar,bonus:true)
+        await rejected("未确认") { try await client.sign(bar,bonus:true) }
         await rejected("验证") { try await client.sign(bar,bonus:false) }
-        var followed = bar; followed.liked = true
-        try await client.likeBar(followed)
+        try await client.likeBar(bar)
         try await client.restrict("42",to:.all)
         try await client.bookmark(story)
         try await client.agree(story,undo:false)
@@ -242,6 +243,7 @@ actor FixtureServer {
         try await client.bookmark(removed)
         print("PASS: bookmark metadata, page offsets, retained tombstones, safe mode and removal confirmations")
         try await testSigning(client:client,locked:locked,guest:guest)
+        try await testForum(client:client,locked:locked,guest:guest)
         try await testContacts(client:client,locked:locked,guest:guest)
         try await testReleaseFallback()
         let total = await server.finish()

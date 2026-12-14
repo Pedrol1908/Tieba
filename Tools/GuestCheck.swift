@@ -22,6 +22,11 @@ import Foundation
             let feed = Feed.forum("苹果",0,-1)
             let first = try await guest.load(feed,cursor:Cursor())
             print("FrsPage",first.stories.count,"pending",first.next.pending.count)
+            await check("FrsPage guest identity") {
+                guard let bar = first.forum,bar.name == "苹果",bar.id.number > 0,bar.id == first.next.forumID,
+                      !bar.liked,!bar.signed,bar.level == 0,bar.streak == 0,bar.rank == 0 else { return 0 }
+                return 1
+            }
             guard let story = first.stories.first else { return 0 }
             let next = try await guest.load(feed,cursor:first.next)
             print("ThreadList",next.stories.count)

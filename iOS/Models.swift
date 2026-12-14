@@ -116,6 +116,20 @@ enum ImageLoadMode:Int,Codable,CaseIterable {
 enum EntryPoint:Equatable {
     case thread(String,String,String), forum(String), profile(String), messages(Int)
     case favorites, search(String), history, sign
+    static func forumShortcut(_ text:String) -> EntryPoint? {
+        let input = text.clean
+        let name:String
+        if let entry = shared(input) {
+            guard case let .forum(value) = entry else { return nil }
+            name = value
+        } else {
+            guard !input.contains("://") else { return nil }
+            name = input
+        }
+        guard !name.isEmpty,name.count <= 100,name.rangeOfCharacter(from:.controlCharacters) == nil else { return nil }
+        // A trailing 吧 may be part of the actual name (including in a copied link).
+        return .forum(name)
+    }
     static func shared(_ text:String) -> EntryPoint? {
         let value = text.clean
         guard !value.isEmpty else { return nil }
@@ -231,6 +245,20 @@ struct Bar: Identifiable, Hashable {
     var id: String, name: String, avatar: String, summary: String
     var members: Int, posts: Int, level: Int, heat:Int
     var liked: Bool, signed: Bool
+    var levelName:String
+    var score:Int,threshold:Int,streak:Int,rank:Int
+    var levelProgress:Double? {
+        guard liked,threshold > 0 else { return nil }
+        return min(1,max(0,Double(score)/Double(threshold)))
+    }
+    var signTitle:String {
+        guard signed else { return "签到" }
+        return streak > 0 ? "已连续签到 \(streak) 天" : "今天已签到"
+    }
+    var shortcutURL:URL? {
+        guard !name.clean.isEmpty else { return nil }
+        return URL(string:"tieba-lite://forum?kw=\(name.encoded)")
+    }
     init(_ n: Node = Node(), name fallback: String = "") {
         id = n.text("id","forum_id","fid")
         name = n.text("name","forum_name","forumName","kw").or(fallback)
@@ -241,7 +269,45 @@ struct Bar: Identifiable, Hashable {
         level = n.text("level_id","user_level").number
         heat = n["hot_num"].int
         liked = n["is_like"].yes || n["has_concerned"].yes
-        signed = n["is_sign"].yes || n["sign_in_info"]["is_sign_in"].yes
+        levelName = n["level_name"].value
+        score = max(0,n["cur_score"].int)
+        threshold = max(0,n["levelup_score"].int)
+        // FrsPage wraps SignUser inside SignInfo. The JSON followed-list flag is flat.
+        let info = n["sign_in_info"]
+        let user = info["user_info"]
+        if user["is_sign_in"].present { signed = user["is_sign_in"].yes }
+        else { signed = n["is_sign"].yes || info["is_sign_in"].yes }
+        streak = max(0,user["cont_sign_num"].int)
+        rank = max(0,user["user_sign_rank"].int)
+    }
+    static func fromPage(_ n:Node,name:String,viewer:String?) throws -> Bar {
+        var forum = Bar(n,name:name)
+        guard forum.id.number > 0 else { throw Failure("没有找到这个吧") }
+        guard let viewer,!viewer.isEmpty else {
+            forum.liked = false; forum.signed = false; forum.rank = 0; forum.streak = 0
+            forum.level = 0; forum.levelName = ""; forum.score = 0; forum.threshold = 0
+            return forum
+        }
+        let user = n["sign_in_info"]["user_info"]["user_id"].value
+        if !user.isEmpty && user != "0" && user != viewer {
+            throw Failure("吧页签到信息与账号不符，请刷新后核对。")
+        }
+        return forum
+    }
+    func afterFollow(_ reply:Node) -> Bar {
+        var result = self
+        result.liked.toggle()
+        let info = reply["info"]
+        if let count = Int(info["member_sum"].value),count >= 0 { result.members = count }
+        if result.liked {
+            if let level = Int(info["level_id"].value),level >= 0 { result.level = level }
+            result.levelName = info["level_name"].value.or(result.levelName)
+            if let score = Int(info["cur_score"].value),score >= 0 { result.score = score }
+            if let goal = Int(info["levelup_score"].value),goal >= 0 { result.threshold = goal }
+        } else {
+            result.level = 0; result.levelName = ""; result.score = 0; result.threshold = 0
+        }
+        return result
     }
     static func followed(_ bars:[Bar],sort:Int,filter:String) -> [Bar] {
         let query = filter.clean
@@ -256,6 +322,51 @@ struct Bar: Identifiable, Hashable {
                 return a.id.number < b.id.number
             }
         }
+    }
+}
+
+struct ForumCommand {
+    enum Action { case follow, unfollow, sign }
+    let action:Action
+    let forum:Bar
+    let owner:String
+    let session:UUID
+    func matches(_ current:Bar?,owner:String,session:UUID) -> Bool {
+        guard !owner.isEmpty,owner == self.owner,session == self.session,
+              let current,current.id.number > 0,current.id == forum.id,
+              current.name == forum.name,current.liked == forum.liked else { return false }
+        switch action {
+        case .sign: return current.liked && !current.signed && !forum.signed
+        case .follow: return !current.liked
+        case .unfollow: return current.liked
+        }
+    }
+}
+
+struct ForumSignReceipt {
+    let bar:Bar
+    let message:String
+    init(_ reply:Node,for current:Bar,viewer:String?) throws {
+        let user = reply["user_info"]
+        guard let viewer,!viewer.isEmpty,user["is_sign_in"].yes,
+              !user["user_id"].present || user["user_id"].value == viewer else {
+            throw Failure("未确认当前账号已签到，请刷新核对，避免重复提交。")
+        }
+        var updated = current
+        updated.signed = true
+        let points = max(0,user["sign_bonus_point"].int)
+        updated.score += min(points,Int.max-updated.score)
+        if let n = Int(user["cont_sign_num"].value),n >= 0 { updated.streak = n }
+        if let n = Int(user["user_sign_rank"].value),n >= 0 { updated.rank = n }
+        if let n = Int(user["levelup_score"].value),n >= 0 { updated.threshold = n }
+        updated.levelName = user["level_name"].value.or(updated.levelName)
+        // Match ForumViewModel's threshold rule and keep the existing level for incomplete rows.
+        if updated.threshold > 0,let match = user["all_level_info"].list.last(where:{ row in
+            guard let score = Int(row["score"].value) else { return false }
+            return score >= 0 && score < updated.threshold && row["id"].int > 0
+        }) { updated.level = match["id"].int }
+        bar = updated
+        message = points > 0 ? "已签到 · 经验 +\(points)" : "已签到"
     }
 }
 

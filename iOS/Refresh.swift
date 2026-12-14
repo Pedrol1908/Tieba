@@ -98,6 +98,8 @@ extension Store {
         let now = Date(), day = RefreshPolicy.dateToken(now)
         guard !Task.isCancelled,signOptions(session:session,automatic:true) != nil,
               now >= RefreshPolicy.window(now,minutes:prefs.signMinute),prefs.lastAutoDay != day else { return }
+        var sent = false
+        defer { if sent && writeSession == session { signRevision += 1 } }
         do {
             let current = try await client.validated()
             guard !Task.isCancelled,current.id == owner,signOptions(session:session,automatic:true) != nil else { return }
@@ -109,6 +111,7 @@ extension Store {
                 return self.signOptions(session:session,automatic:true)
             },beforeFirstWrite:{
                 // Persist before a write, never before a read that can fail or be cancelled.
+                sent = true
                 self.prefs.lastAutoDay = day
                 self.prefs.autoReport = "\(day) · 开始处理 \(list.count) 个吧"
             },progress:{ current in

@@ -19,6 +19,28 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testForumSignedAndUnfollowConfirmation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "forum-fixture"
+        app.launch()
+        let signed = element(app,"forum.sign")
+        let remove = element(app,"forum.unfollow")
+        let follow = element(app,"forum.follow")
+        XCTAssertTrue(signed.waitForExistence(timeout:35))
+        XCTAssertFalse(signed.isEnabled)
+        XCTAssertTrue(element(app,"forum.experience").label.contains("42 / 100"))
+        XCTAssertTrue(element(app,"forum.streak").label.contains("7 天"))
+        tap(remove)
+        tap(app.buttons["保留关注"])
+        XCTAssertTrue(remove.waitForExistence(timeout:10))
+        XCTAssertFalse(follow.exists)
+        tap(remove)
+        tap(app.buttons["确认取消关注"])
+        XCTAssertTrue(follow.waitForExistence(timeout:10))
+        XCTAssertFalse(signed.exists)
+    }
     func testCollapsedGalleryOpensAndReturns() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -28,7 +28,7 @@ struct SignView:View {
                 } else {
                     Button("一键签到 · \(candidates.count) 个吧") {
                         if store.prefs.confirmSign { confirm = true } else { start(candidates) }
-                    }.disabled(candidates.isEmpty || !store.canWrite || fetching || store.backgroundBusy || !issue.isEmpty)
+                    }.disabled(candidates.isEmpty || !store.canWrite || fetching || store.backgroundBusy || store.manualSigning || !issue.isEmpty)
                 }
             } footer: {
                 Text("手动签到离开本页后停止。双倍经验使用上游的 from_widget 参数，实际奖励由贴吧决定。取消勾选可排除该吧。")
@@ -83,7 +83,11 @@ struct SignView:View {
         running = true
         store.manualSigning = true
         task = Task {
-            defer { running = false; store.manualSigning = false }
+            var sent = false
+            defer {
+                running = false; store.manualSigning = false
+                if sent && store.writeSession == session { store.signRevision += 1 }
+            }
             guard !Task.isCancelled,store.writeSession == session,store.canWrite else { return }
             do {
                 let account = try await store.client.validated()
@@ -91,7 +95,7 @@ struct SignView:View {
                 try store.store(account,activate:false)
                 let result = try await store.client.signForums(list,options:{
                     store.signOptions(session:session,automatic:false)
-                },beforeFirstWrite:{},progress:{ status in
+                },beforeFirstWrite:{ sent = true },progress:{ status in
                     report.merge(status.entries) { _,new in new }
                 })
                 if result.failures > 0 { issue = "有签到未成功，请先刷新核对结果。重试只会读取关注列表。" }

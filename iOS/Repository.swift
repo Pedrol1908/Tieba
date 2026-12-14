@@ -84,6 +84,7 @@ struct Batch {
     var stories = [Story]()
     var next = Cursor()
     var forum: Bar?
+    var forumTBS = ""
     var categories = [String:Int]()
     var tabs = [Node]()
     var topics = [HotTopic]()
@@ -215,9 +216,9 @@ extension Client {
                                       "st_type":"recom_flist","with_group":1,"sort_type":sort,
                                       "is_good":cid >= 0 ? 1 : 0,"cid":max(cid,0)]
                 let data = try await rpc("FrsPage",query)
-                let forum = Bar(data["forum"],name:name)
-                guard forum.id.number > 0 else { throw Failure("没有找到这个吧") }
+                let forum = try Bar.fromPage(data["forum"],name:name,viewer:account?.id)
                 result.forum = forum
+                if account != nil { result.forumTBS = data["anti"]["tbs"].value }
                 result.stories = Story.from(data,forum:name)
                 for k in data["forum"]["good_classify"].list {
                     result.categories[k.text("class_name","name").or("全部")] = k.text("class_id","id").number
@@ -456,7 +457,7 @@ extension Client {
             return value
         }
         let initial = try current()
-        let pending = bars.filter { !$0.signed && !initial.excluded.contains($0.id) }.unique()
+        let pending = bars.filter { $0.liked && !$0.signed && !initial.excluded.contains($0.id) }.unique()
         guard !pending.isEmpty else { return SignReport() }
         var report = SignReport(), started = false
         if initial.batch {
@@ -485,7 +486,7 @@ extension Client {
             do {
                 let result = try await sign(bar,bonus:active.bonus)
                 _ = try current()
-                report.entries[bar.id] = result
+                report.entries[bar.id] = result.message
             } catch {
                 let latest = try current()
                 report.entries[bar.id] = error.localizedDescription

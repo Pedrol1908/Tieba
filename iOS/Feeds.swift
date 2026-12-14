@@ -55,15 +55,24 @@ struct ForumView: View {
     @State private var tabs:[Node] = []
     @State private var busy = false
     @State private var configured = false
+    @State private var loadedRevision = ""
+    @State private var forumTBS = ""
+    @State private var reload = 0
+    @State private var needsRefresh = false
     private var feed:Feed { extra ?? .forum(name,sort,cid) }
     var body: some View {
         FeedView(feed:feed,header:bar,onBatch:{ batch in
-            if let b = batch.forum {
+            if let b = batch.forum,!busy {
+                if bar == nil { store.remember(b.name) }
                 bar = b
-                if !batch.categories.isEmpty { categories = batch.categories }
-                if !batch.tabs.isEmpty { tabs = batch.tabs }
+                forumTBS = batch.forumTBS
+                loadedRevision = store.forumRevision
+                needsRefresh = false
+                categories = batch.categories
+                tabs = batch.tabs
             }
-        }).id(feed)
+        },onCommand:action,forumBusy:busy,refreshForum:needsRefresh ? refresh : nil)
+        .id(feed).id(reload)
         .navigationTitle(name.barLabel)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -101,10 +110,11 @@ struct ForumView: View {
                     Toggle("双列浏览",isOn:$store.prefs.twoColumns)
                     if let bar {
                         Button("贴吧资料与吧规",systemImage:"info.circle") { store.path.append(.forumDetails(bar)) }
-                        if store.canWrite {
-                            Button(bar.liked ? "取消关注" : "关注本吧",systemImage:"person.badge.plus") { action(false) }
-                            Button(bar.signed ? "今天已签到" : "签到",systemImage:"calendar.badge.checkmark") { action(true) }
-                                .disabled(bar.signed || store.manualSigning || store.backgroundBusy)
+                        if let link = bar.shortcutURL {
+                            Button("复制本吧快捷链接",systemImage:"link") {
+                                UIPasteboard.general.string = link.absoluteString
+                                store.alert = "已复制。在「快捷指令」中添加「打开指定贴吧」，粘贴此链接，再将快捷指令添加到主屏幕。"
+                            }
                         }
                     }
                     Button(store.savedBars.contains(name) ? "取消固定" : "固定到进吧",systemImage:"pin") {
@@ -120,42 +130,129 @@ struct ForumView: View {
                 sort = store.prefs.stickySort
                 cid = sort == -1 ? 0 : -1
             }
-            store.remember(name)
+            if bar != nil && loadedRevision != store.forumRevision { needsRefresh = true }
+        }
+        .onChange(of:store.forumRevision) { _,value in
+            if bar != nil && loadedRevision != value { needsRefresh = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.significantTimeChangeNotification)) { _ in
+            if bar != nil && store.account != nil { needsRefresh = true }
         }
     }
-    func action(_ signing:Bool) {
-        guard var current = bar,!busy,store.canWrite else { return }
-        let client = store.client, session = store.writeSession
-        if signing {
-            guard !store.manualSigning,!store.backgroundBusy else { return }
-            store.manualSigning = true
-        }
+    private func refresh() {
+        extra = nil
+        reload += 1
+    }
+    private func valid(_ command:ForumCommand) -> Bool {
+        store.canWrite && !needsRefresh && loadedRevision == store.forumRevision &&
+            command.matches(bar,owner:store.selected,session:store.writeSession)
+    }
+    private func action(_ command:ForumCommand) {
+        guard let current = bar,!busy,valid(command),!store.manualSigning,!store.backgroundBusy else { return }
+        let client = store.client, signing = command.action == .sign
+        if signing { store.manualSigning = true }
         busy = true
         Task {
             defer { busy = false; if signing { store.manualSigning = false } }
-            guard store.writeSession == session else { return }
+            guard valid(command) else { return }
             do {
                 if signing {
-                    let result = try await client.sign(current,bonus:store.prefs.doubleXP)
-                    guard store.writeSession == session else { return }
-                    current.signed = true
-                    store.alert = result
+                    let result = try await client.sign(current,bonus:store.prefs.doubleXP,forumTBS:forumTBS)
+                    guard store.writeSession == command.session else { return }
+                    bar = result.bar
+                    store.signRevision += 1
+                    store.alert = result.message
                 } else {
-                    try await client.likeBar(current)
-                    guard store.writeSession == session else { return }
-                    current.liked.toggle()
+                    let result = try await client.likeBar(current,forumTBS:forumTBS)
+                    guard store.writeSession == command.session else { return }
+                    bar = result
                     store.followedRevision += 1
                 }
-                bar = current
-            } catch { if store.writeSession == session { store.alert = error.localizedDescription } }
+                loadedRevision = store.forumRevision
+            } catch {
+                guard store.writeSession == command.session else { return }
+                needsRefresh = true
+                store.alert = error.localizedDescription + "\n请先刷新吧页，核对结果后再操作。"
+            }
         }
     }
 }
+
+struct ForumProgress:View {
+    let bar:Bar
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            if !bar.levelName.isEmpty { Text(bar.levelName).fontWeight(.medium) }
+            if let progress = bar.levelProgress {
+                ProgressView(value:progress).accessibilityLabel("等级进度")
+                Text("经验 \(bar.score) / \(bar.threshold)").monospacedDigit()
+                    .accessibilityIdentifier("forum.experience")
+            }
+            if bar.signed {
+                Text(bar.signTitle + (bar.rank > 0 ? " · 今日第 \(bar.rank) 位" : ""))
+                    .foregroundStyle(.green).accessibilityIdentifier("forum.streak")
+            }
+        }.font(.subheadline).foregroundStyle(.secondary)
+    }
+}
+
+struct ForumControls:View {
+    let bar:Bar
+    let owner:String
+    let session:UUID
+    let perform:(ForumCommand) -> Void
+    @State private var pending:ForumCommand?
+    private func command(_ action:ForumCommand.Action) -> ForumCommand {
+        ForumCommand(action:action,forum:bar,owner:owner,session:session)
+    }
+    var body:some View {
+        HStack(spacing:12) {
+            if bar.liked {
+                Button(bar.signed ? "今天已签到" : "签到",systemImage:"calendar.badge.checkmark") {
+                    perform(command(.sign))
+                }.buttonStyle(.borderedProminent).disabled(bar.signed).accessibilityIdentifier("forum.sign")
+                Spacer(minLength:0)
+                Button("取消关注") { pending = command(.unfollow) }
+                    .buttonStyle(.bordered).accessibilityIdentifier("forum.unfollow")
+                    .confirmationDialog("取消关注\(pending?.forum.name.barLabel ?? "")？",
+                        isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
+                        titleVisibility:.visible,presenting:pending) { selected in
+                            Button("确认取消关注",role:.destructive) { perform(selected) }
+                            Button("保留关注",role:.cancel) {}
+                        }
+            } else {
+                Button("关注本吧",systemImage:"person.badge.plus") { perform(command(.follow)) }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("forum.follow")
+            }
+        }.controlSize(.regular)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+struct ForumControlsPreview:View {
+    @State private var bar = Bar(Node(["id":17,"name":"示例","is_like":1,"cur_score":42,"levelup_score":100,
+        "level_name":"新星","sign_in_info":["user_info":["is_sign_in":1,"cont_sign_num":7,"user_sign_rank":12]]] as Object))
+    @State private var session = UUID()
+    var body:some View {
+        VStack(alignment:.leading,spacing:16) {
+            if bar.liked { ForumProgress(bar:bar) }
+            ForumControls(bar:bar,owner:"41",session:session) { command in
+                if command.matches(bar,owner:"41",session:session),command.action == .unfollow {
+                    bar = bar.afterFollow(Node())
+                }
+            }
+        }.padding()
+    }
+}
+#endif
 
 struct FeedView: View {
     let feed:Feed
     var header:Bar?
     var onBatch:((Batch)->Void)?
+    var onCommand:((ForumCommand)->Void)?
+    var forumBusy = false
+    var refreshForum:(()->Void)?
     var section:HomeSection?
     var scope:RecommendationScope?
     @EnvironmentObject var store:Store
@@ -195,19 +292,7 @@ struct FeedView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing:10) {
-                if let header {
-                    NavigationLink(value:Route.forumDetails(header)) {
-                        VStack(alignment:.leading,spacing:5) {
-                            BarRow(bar:header,showDetails:store.prefs.hideForumIntro != true)
-                            if store.prefs.hideForumIntro != true && !header.summary.isEmpty && header.members > 0 {
-                                Text(header.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                            }
-                            if case .forum(_,let sort,let cid) = feed {
-                                LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
-                            }
-                        }.padding().background { ReadingCard() }
-                    }.buttonStyle(.plain).padding(.horizontal,12)
-                }
+                if let header { forumHeader(header) }
                 if case .hot = feed { hotHeader }
                 if !note.isEmpty {
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.horizontal)
@@ -260,6 +345,31 @@ struct FeedView: View {
             refreshAtTop()
         }
     }
+    private func forumHeader(_ header:Bar) -> some View {
+        VStack(alignment:.leading,spacing:10) {
+            NavigationLink(value:Route.forumDetails(header)) {
+                VStack(alignment:.leading,spacing:5) {
+                    BarRow(bar:header,showDetails:store.prefs.hideForumIntro != true)
+                    if store.prefs.hideForumIntro != true && !header.summary.isEmpty && header.members > 0 {
+                        Text(header.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if case .forum(_,let sort,let cid) = feed {
+                        LabelPill(text:cid >= 0 ? "精品" : (sort == 1 ? "发布时间" : (sort == 2 ? "仅看关注" : "回复时间")))
+                    }
+                }
+            }.buttonStyle(.plain)
+            if let refreshForum {
+                Button("刷新吧页并核对状态",systemImage:"arrow.clockwise",action:refreshForum)
+                    .buttonStyle(.bordered).disabled(loading || forumBusy)
+            } else {
+                if header.liked && store.prefs.hideForumIntro != true { ForumProgress(bar:header) }
+                if store.canWrite,let onCommand {
+                    ForumControls(bar:header,owner:store.selected,session:store.writeSession,perform:onCommand)
+                        .disabled(loading || forumBusy || store.manualSigning || store.backgroundBusy)
+                }
+            }
+        }.padding().background { ReadingCard() }.padding(.horizontal,12)
+    }
     private func refreshAtTop() {
         position.scrollTo(edge:.top)
         Task { await fetch(true) }
@@ -304,6 +414,7 @@ struct FeedView: View {
     func fetch(_ reset:Bool) async {
         guard reset || (!loading && (cursor.hasMore || !cursor.pending.isEmpty)) else { return }
         let revision = store.revision
+        let forumRevision = store.forumRevision
         let id = UUID(); token = id; loading = true; problem = ""
         defer { if token == id { loading = false } }
         let start = reset ? Cursor() : cursor
@@ -327,7 +438,7 @@ struct FeedView: View {
             rows = updated
             note = response.note
             if reset { topics = response.topics; hotTabs = response.tabs }
-            onBatch?(response)
+            if reset && forumRevision == store.forumRevision { onBatch?(response) }
             if reset { lastRevision = revision }
             started = true
             count += 1

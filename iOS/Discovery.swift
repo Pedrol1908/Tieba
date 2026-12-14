@@ -249,7 +249,7 @@ struct ForumHub:View {
     @State private var errorText = ""
     @State private var expanded = true
     @State private var loading = false
-    @State private var pending:Bar?
+    @State private var pending:ForumCommand?
     @State private var removing = false
     @State private var request = UUID()
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -327,11 +327,11 @@ struct ForumHub:View {
                 }
             }
         }.scrollDismissesKeyboard(.interactively)
-        .task(id:"\(store.selected)/\(store.followedRevision)") { await load() }.refreshable { await load() }
-        .confirmationDialog("取消关注\(pending?.name.barLabel ?? "")？",
+        .task(id:store.forumRevision) { await load() }.refreshable { await load() }
+        .confirmationDialog("取消关注\(pending?.forum.name.barLabel ?? "")？",
             isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }),
-            titleVisibility:.visible,presenting:pending) { bar in
-                Button("取消关注",role:.destructive) { Task { await unfollow(bar) } }
+            titleVisibility:.visible,presenting:pending) { command in
+                Button("取消关注",role:.destructive) { Task { await unfollow(command) } }
             }
     }
     @ViewBuilder private func barRows(_ bars:[Bar],pinned:Bool) -> some View {
@@ -371,22 +371,31 @@ struct ForumHub:View {
     }
     @ViewBuilder private func actions(_ bar:Bar) -> some View {
         pinButton(bar.name)
-        if bar.liked && store.canWrite && !removing {
-            Button("取消关注",systemImage:"person.badge.minus",role:.destructive) { pending = bar }
+        if bar.liked && store.canWrite && !removing && !loading && errorText.isEmpty && !store.manualSigning && !store.backgroundBusy {
+            Button("取消关注",systemImage:"person.badge.minus",role:.destructive) {
+                pending = ForumCommand(action:.unfollow,forum:bar,owner:store.selected,session:store.writeSession)
+            }
         }
     }
-    private func unfollow(_ bar:Bar) async {
-        guard bar.liked && store.canWrite && !removing && followed.contains(where:{ $0.id == bar.id }) else { return }
-        let owner = store.selected
+    private func unfollow(_ command:ForumCommand) async {
+        guard command.action == .unfollow,store.canWrite,!removing,!loading,errorText.isEmpty,
+              !store.manualSigning,!store.backgroundBusy,
+              let bar = followed.first(where:{ $0.id == command.forum.id }),
+              command.matches(bar,owner:store.selected,session:store.writeSession) else { return }
         removing = true
         defer { removing = false }
         do {
             try await store.client.likeBar(bar)
-            guard owner == store.selected else { return }
+            guard command.session == store.writeSession else { return }
             request = UUID(); loading = false
             followed.removeAll { $0.id == bar.id }
             store.followedRevision += 1
-        } catch { if owner == store.selected { store.alert = error.localizedDescription } }
+        } catch {
+            if command.session == store.writeSession {
+                errorText = "请刷新关注列表核对结果。"
+                store.alert = error.localizedDescription + "\n" + errorText
+            }
+        }
     }
     func go() {
         guard !name.clean.isEmpty else { return }
