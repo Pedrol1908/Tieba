@@ -2,11 +2,11 @@
 
 SwiftUI 第三方贴吧客户端，面向 iPhone 与 iPad。移植自 [Aur5411/TiebaApp](https://github.com/Aur5411/TiebaApp) 的 1.9.1 版本。本仓库保留 Android 主分支完整提交历史和源码，另有 [GitHub Fork](https://github.com/Pedrol1908/TiebaApp)。
 
-**[下载 iOS 预览版 27（未签名 IPA）](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-27/Tieba-unsigned.ipa)** · [发布页及校验值](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-27) · [功能核对与已知差异](PORTING.md) · [Android 原始文档](README.android.md)
+**[下载 iOS 预览版 29（未签名 IPA）](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-29/Tieba-unsigned.ipa)** · [发布页及校验值](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-29) · [功能核对与已知差异](PORTING.md) · [Android 原始文档](README.android.md)
 
 要求 iOS / iPadOS 27.0 或更高版本。IPA 没有内置签名，安装时需使用自己的有效 Apple 开发签名与描述文件。可直接用 Xcode 打开 Tieba.xcodeproj，选择自己的开发团队和可用的 Bundle Identifier，在已配对的设备上运行。
 
-[第 27 版真机验收清单](CHECKLIST.md)共 22 项。先核对原始 IPA 摘要，签名安装后用游客身份测试前 8 项。也可以[下载离线填写页面](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-27/CHECKLIST.html)，在浏览器中记录结果，关闭前导出或复制报告。旧版测试请用[第 25 版配套文件](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-25)。
+[第 29 版真机验收清单](CHECKLIST.md)共 24 项。先核对原始 IPA 摘要，签名安装后用游客身份测试 01–08 和 23。也可以[下载离线填写页面](https://github.com/Pedrol1908/Tieba/releases/download/ios-v1.9.1-29/CHECKLIST.html)，在浏览器中记录结果，关闭前导出或复制报告。旧版配套文件可从[第 27 版](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-27)和[第 25 版](https://github.com/Pedrol1908/Tieba/releases/tag/ios-v1.9.1-25)下载。
 
 ## 使用
 
@@ -14,6 +14,14 @@ SwiftUI 第三方贴吧客户端，面向 iPhone 与 iPad。移植自 [Aur5411/T
 - 使用百度网页登录后可切换账号，也可以在账号管理中刷新登录状态。登录凭据放在本机钥匙串。安全模式默认开启，应用会拦截社区写入。
 - 设置里可调整阅读、导航、正则屏蔽和记录偏好。可以从自选照片提取主题色，或在大图浏览时收藏表情。第三方回帖镜像需要主动开启，启用后仅在官方回帖为空时发送公开的用户 ID 与页码。
 - 发布、互动和签到依赖服务端核验，尚未完成真实账号和真机验收。部分 Android 平台功能缺少等价实现，请先查看[核对表](PORTING.md)。
+
+## 第 29 版
+
+- 在「设置 → 颜色与背景」选择本地图片或打开推荐壁纸。拖动、捏合或用滑块调整裁切区域，点「使用」才保存。支持从背景图提取颜色、选择阅读底色、调节不透明度和模糊。系统开启「降低透明度」时隐藏背景图片。
+- 推荐壁纸仅在主动打开后访问上游的第三方图源。目录缓存可清理，不会连带删除已经保存的背景图。来源、网络和文件处理详见[核对表](PORTING.md)。
+- 首页「只推荐已关注的吧」按吧 ID 筛选，变更设置或关注关系后刷新。收起列表图片后仍可点图片数量进入图集。
+- 检查更新时，GitHub 接口限流或返回部分服务端错误会改查项目的公开发布订阅，并核实 IPA 下载入口。不会自动安装。
+- 使用 Xcode 27.1 和 iOS SDK 27.1 编译。两套 Swift 离线测试覆盖 88 个模拟响应，34 项游客联网检查和 8 条 iPhone 点按测试通过。复核了 14 个 iPhone 和 4 个 iPad 模拟器画面。[查看构建记录](https://github.com/Pedrol1908/Tieba/actions/runs/49098445401)。
 
 ## 第 27 版
 
@@ -60,7 +68,7 @@ python3 Tools/verify_ipa.py
 先在 Xcode 里选好开发团队、唯一的 Bundle Identifier 和已注册的测试设备，确认已在本机配置 Apple Development 证书与有效的开发描述文件。使用下列命令时，将前两个参数替换为自己的 Team ID 和 Bundle Identifier，第三个参数是构建号。
 
 ```bash
-bash Tools/signed_device.sh TEAMID1234 com.example.Tieba 27
+bash Tools/signed_device.sh TEAMID1234 com.example.Tieba 29
 ```
 
 脚本使用本机 Xcode 编译源代码，校验签名、团队、应用标识、平台、设备列表和有效期，将带开发签名的 IPA 与校验值放进独立的 build/development.* 目录。目标设备必须包含在开发描述文件中。此命令不会上传证书、注册设备或发布 IPA。开发签名包嵌有描述文件，请保留在本地。
