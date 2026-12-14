@@ -411,9 +411,30 @@ enum SignPlan {
     }
 }
 
+// OKSignBlacklist stores the exact forum name, ignoring outer whitespace and case.
+// A trailing 吧 can be part of the name. Keep the original spelling for display.
+struct SignNames:Codable {
+    private var entries = [String:String]()
+    var list:[String] { entries.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+    func contains(_ name:String) -> Bool { entries[name.clean.lowercased()] != nil }
+    mutating func add(_ name:String) -> Bool {
+        let value = name.clean
+        guard !value.isEmpty,!contains(value) else { return false }
+        entries[value.lowercased()] = value
+        return true
+    }
+    mutating func remove(_ name:String) { entries[name.clean.lowercased()] = nil }
+}
+
+struct SignExclusions {
+    var ids = Set<String>()
+    var names = SignNames()
+    func contains(_ bar:Bar) -> Bool { ids.contains(bar.id) || names.contains(bar.name) }
+}
+
 struct SignOptions {
     let owner:String
-    var excluded:Set<String> = []
+    var excluded = SignExclusions()
     var batch = true, bonus = true, stopOnError = true
     var delay:Double = 2
 }

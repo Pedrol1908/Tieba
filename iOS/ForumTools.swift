@@ -1,5 +1,54 @@
 import SwiftUI
 
+struct SignNamesView:View {
+    @EnvironmentObject private var store:Store
+    @State private var input = ""
+    @State private var message = ""
+    @FocusState private var editing:Bool
+    private var names:SignNames { store.prefs.excludedNames ?? SignNames() }
+    var body:some View {
+        Form {
+            Section {
+                HStack {
+                    TextField("输入完整吧名",text:$input)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($editing).submitLabel(.done).onSubmit { add() }
+                        .accessibilityIdentifier("signNames.input")
+                    Button("添加") { add() }.buttonStyle(.borderedProminent)
+                        .disabled(input.clean.isEmpty).accessibilityIdentifier("signNames.add")
+                }
+                if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
+            } footer: {
+                Text("可以提前添加尚未关注的吧。按完整吧名匹配，忽略首尾空格和英文大小写。例如苹果吧填「苹果」。如果名称本身以「吧」结尾，请保留这个字。")
+            }
+            Section {
+                if names.list.isEmpty { Text("还没有添加任何吧").foregroundStyle(.secondary) }
+                ForEach(names.list,id:\.self) { name in
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        Button("移除",systemImage:"minus.circle",role:.destructive) {
+                            store.prefs.excludedNames?.remove(name)
+                            message = ""
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .accessibilityLabel("移除 \(name)").accessibilityIdentifier("signNames.remove." + name)
+                    }
+                }
+            } header: { Text("按名称排除") } footer: {
+                Text("名单由本机账号共用，一键签到和每日自动签到都会跳过这些吧。移除名称后，在签到范围里单独取消勾选的吧仍会跳过。此设置不影响你在单个吧页手动签到。")
+            }
+        }.navigationTitle("签到黑名单")
+        .onChange(of:input) { _,_ in message = "" }
+    }
+    private func add() {
+        guard !input.clean.isEmpty else { return }
+        var update = names
+        guard update.add(input) else { message = "该吧已在名单中"; return }
+        store.prefs.excludedNames = update
+        input = ""; message = ""; editing = false
+    }
+}
+
 struct SignView:View {
     @EnvironmentObject var store:Store
     @State private var bars = [Bar]()
@@ -11,7 +60,8 @@ struct SignView:View {
     @State private var owner = ""
     @State private var task:Task<Void,Never>?
     var candidates:[Bar] {
-        bars.filter { !$0.signed && !store.prefs.excluded.contains($0.id) && report[$0.id] == nil }
+        let excluded = store.prefs.signExclusions
+        return bars.filter { !$0.signed && !excluded.contains($0) && report[$0.id] == nil }
     }
     var body:some View {
         List {
@@ -46,11 +96,19 @@ struct SignView:View {
                 }
             }
             Section("签到范围") {
+                NavigationLink("签到黑名单") { SignNamesView() }.disabled(running)
                 ForEach(bars) { b in
-                    Toggle(isOn:Binding(get:{ !store.prefs.excluded.contains(b.id) },set:{ on in
+                    let byName = store.prefs.excludedNames?.contains(b.name) == true
+                    Toggle(isOn:Binding(get:{ !byName && !store.prefs.excluded.contains(b.id) },set:{ on in
+                        guard !byName else { return }
                         store.prefs.excluded.removeAll { $0 == b.id }
                         if !on { store.prefs.excluded.append(b.id) }
-                    })) { BarRow(bar:b) }.disabled(running)
+                    })) {
+                        VStack(alignment:.leading) {
+                            BarRow(bar:b)
+                            if byName { Text("已按吧名排除").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }.disabled(running || byName)
                 }
             }
         }.navigationTitle("一键签到")

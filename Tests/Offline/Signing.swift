@@ -45,7 +45,7 @@ extension OfflineRequests {
         let agreed = json(["error_code":0,"info":[["forum_id":"10","signed":"1"],["forum_id":"11","signed":"0"]]])
         let error = json(["error_code":17,"error_msg":"测试错误"])
         var writesStarted = 0
-        let settings = SignOptions(owner:"41",excluded:["15"],delay:0)
+        let settings = SignOptions(owner:"41",excluded:SignExclusions(ids:["15"]),delay:0)
         func run(_ session:Client,_ options:() -> SignOptions?) async throws -> SignReport {
             try await session.signForums(forums,options:options,beforeFirstWrite:{ writesStarted += 1 },progress:{ _ in })
         }
@@ -72,7 +72,7 @@ extension OfflineRequests {
         let mixed = try await run(client) {
             calls += 1
             var live = settings
-            if calls > 1 { live.excluded.insert("14") }
+            if calls > 1 { live.excluded.ids.insert("14") }
             return live
         }
         precondition(writesStarted == 1 && mixed.successes == 3 && mixed.failures == 0)
@@ -102,5 +102,44 @@ extension OfflineRequests {
         let resumed = try await run(client) { single }
         precondition(resumed.successes == 2 && resumed.failures == 2 && writesStarted == 5)
         print("PASS: single sign-in state, UID and reward, stop on error, missing batch rows and no repeat on timeouts")
+
+        var names = SignNames()
+        precondition(!names.add(" \n "))
+        precondition(names.add("  Swift吧 ") && !names.add("sWIFT吧"))
+        precondition(names.contains(" SWIFT吧 ") && !names.contains("Swift"))
+        names = try JSONDecoder().decode(SignNames.self,from:JSONEncoder().encode(names))
+        precondition(names.list == ["Swift吧"])
+        names.remove(" swift吧")
+        precondition(names.list.isEmpty)
+        var named = settings
+        for b in forums { precondition(named.excluded.names.add(b.name)) }
+        let empty = try await run(client) { named }
+        precondition(empty.entries.isEmpty && writesStarted == 5)
+        // Allow 10 and 11 at first, then add 10 while the batch limit request is pending.
+        // Removing name 15 must not override the legacy ID exclusion.
+        for name in ["吧10","吧11","吧13","吧15"] { named.excluded.names.remove(name) }
+        let one = json(["error_code":0,"info":[["forum_id":"11","signed":"1"]]])
+        await server.prepare([
+            Step(limits,rules),
+            Step(batch,one) { check($0,["forum_ids=11"]) },
+            Step(sign,reward) { check($0,["fid=13"]) }
+        ])
+        calls = 0
+        let scoped = try await run(client) {
+            calls += 1
+            if calls == 2 { precondition(named.excluded.names.add(" 吧10 ")) }
+            return named
+        }
+        precondition(Set(scoped.entries.keys) == ["11","13"] && writesStarted == 6)
+        // For individual requests recheck after the delay, before the first write.
+        named.batch = false
+        calls = 0
+        let changed = try await run(client) {
+            calls += 1
+            if calls == 3 { _ = named.excluded.names.add("吧11"); _ = named.excluded.names.add("吧13") }
+            return named
+        }
+        precondition(changed.entries.isEmpty && writesStarted == 6)
+        print("PASS: exact case-insensitive sign names, old ID rules, live batch and individual exclusions")
     }
 }

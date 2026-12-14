@@ -19,6 +19,31 @@ final class TiebaUITests:XCTestCase {
     private func back(_ app:XCUIApplication) {
         tap(app.navigationBars.firstMatch.buttons.firstMatch)
     }
+    func testGuestCanEditLocalSignExclusionsWithoutEnablingWrites() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["TIEBA_PREVIEW"] = "settings"
+        app.launch()
+        let open = element(app,"settings.signNames")
+        tap(open)
+        let input = element(app,"signNames.input")
+        let add = element(app,"signNames.add")
+        let remove = element(app,"signNames.remove.10502")
+        XCTAssertTrue(input.waitForExistence(timeout:12))
+        if remove.exists { tap(remove) }
+        XCTAssertFalse(add.isEnabled)
+        tap(input)
+        input.typeText("10502")
+        tap(add)
+        XCTAssertTrue(remove.waitForExistence(timeout:12))
+        app.terminate()
+        app.launch()
+        tap(open)
+        tap(remove)
+        XCTAssertTrue(remove.waitForNonExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["还没有添加任何吧"].waitForExistence(timeout:10))
+    }
     func testFollowingSkipsUnsupportedPageAndOpensNextBatch() {
         continueAfterFailure = false
         let app = XCUIApplication()

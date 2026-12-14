@@ -34,6 +34,8 @@ struct Preferences: Codable {
     var mediaCorner:CGFloat { CGFloat(min(24,max(0,mediaRadius ?? 8))) }
     var syncClient:Bool?
     var confirmSign = true, doubleXP = true, excluded = [String](), signDelay = 2.0
+    var excludedNames:SignNames?
+    var signExclusions:SignExclusions { SignExclusions(ids:Set(excluded),names:excludedNames ?? SignNames()) }
     var blacklist = FilterRules()
     var tail = "", useTail = false, rememberDrafts = true
     var privateHistory = false, useMSign = true, failStop = true

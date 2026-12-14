@@ -21,7 +21,10 @@ struct SettingsView:View {
             Section {
                 row("账号管理","person.crop.circle",.accounts)
                 row("屏蔽管理","eye.slash",.filters).accessibilityIdentifier("settings.filters")
-                if store.canWrite { row("一键签到与黑名单","calendar",.sign) }
+                if store.canWrite { row("一键签到","calendar",.sign) }
+                NavigationLink { SignNamesView() } label: {
+                    Label("签到黑名单",systemImage:"calendar.badge.minus")
+                }.accessibilityIdentifier("settings.signNames")
                 NavigationLink("底部导航与首页") { NavigationSettings() }
             }
             Section("外观") {

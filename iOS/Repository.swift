@@ -535,13 +535,13 @@ extension Client {
             return value
         }
         let initial = try current()
-        let pending = bars.filter { $0.liked && !$0.signed && !initial.excluded.contains($0.id) }.unique()
+        let pending = bars.filter { $0.liked && !$0.signed && !initial.excluded.contains($0) }.unique()
         guard !pending.isEmpty else { return SignReport() }
         var report = SignReport(), started = false
         if initial.batch {
             let limits = try await form("/c/f/forum/getforumlist",["user_id":initial.owner])
             let config = try current()
-            let ids = SignPlan.eligible(pending.filter { !config.excluded.contains($0.id) },limits:limits)
+            let ids = SignPlan.eligible(pending.filter { !config.excluded.contains($0) },limits:limits)
             if config.batch && !ids.isEmpty {
                 beforeFirstWrite()
                 started = true
@@ -555,10 +555,10 @@ extension Client {
         var wait = false
         for bar in pending where report.entries[bar.id] == nil {
             let config = try current()
-            if config.excluded.contains(bar.id) { continue }
+            if config.excluded.contains(bar) { continue }
             if wait && config.delay > 0 { try await Task.sleep(for:.seconds(config.delay)) }
             let active = try current()
-            if active.excluded.contains(bar.id) { continue }
+            if active.excluded.contains(bar) { continue }
             if !started { beforeFirstWrite(); started = true }
             wait = true
             do {

@@ -44,7 +44,7 @@ extension Store {
         if automatic {
             guard autoEnabled,!manualSigning else { return nil }
         } else if !manualSigning { return nil }
-        return SignOptions(owner:selected,excluded:Set(prefs.excluded),batch:prefs.useMSign,bonus:prefs.doubleXP,
+        return SignOptions(owner:selected,excluded:prefs.signExclusions,batch:prefs.useMSign,bonus:prefs.doubleXP,
                            stopOnError:prefs.failStop,delay:prefs.nextSignDelay)
     }
     var autoEnabled:Bool { canWrite && !selected.isEmpty && prefs.autoOwner == selected }
@@ -104,7 +104,9 @@ extension Store {
             let current = try await client.validated()
             guard !Task.isCancelled,current.id == owner,signOptions(session:session,automatic:true) != nil else { return }
             try store(current,activate:false)
-            let list = try await client.allBars().filter { !$0.signed && !prefs.excluded.contains($0.id) }
+            let bars = try await client.allBars()
+            let excluded = prefs.signExclusions
+            let list = bars.filter { !$0.signed && !excluded.contains($0) }
             guard prefs.lastAutoDay != day, RefreshPolicy.dateToken(Date()) == day else { return }
             let report = try await client.signForums(list,options:{
                 guard RefreshPolicy.dateToken(Date()) == day else { return nil }
