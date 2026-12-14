@@ -753,7 +753,7 @@ struct Story: Identifiable {
         good = n["isGood"].yes || n["is_good"].yes
         liked = n["agree"]["hasAgree"].present ? n["agree"]["hasAgree"].yes : n["user_agree"].yes
         // ThreadPage.kt checks collectStatus != 0; the protocol field is int32, not a boolean string.
-        collected = n["collectStatus"].number != 0 || n["collectStatus"].yes
+        collected = n["collectStatus"].int != 0 || n["collectStatus"].yes
         mark = n.text("collectMarkPid","mark_pid")
         isReply = reply
         ballot = Ballot(n["poll_info"])
